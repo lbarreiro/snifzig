@@ -1,18 +1,26 @@
 substitutions:
-  # Replace with your own ntfy server and topic in the local configuration.
   ntfy_publish_url: "https://ntfy.example.org/YOUR_TOPIC"
+  ntfy_authorization: ""
+  external_antenna: "false"
 
 esphome:
   name: snifzig
   friendly_name: Snifzig
+  min_version: 2026.11.1
+  on_boot:
+    priority: -100
+    then:
+      - lambda: |-
+          if (${external_antenna}) id(rf_external).turn_on();
+          id(mesh).start();
 
 external_components:
   - source:
       type: git
       url: https://github.com/lbarreiro/snifzig
-      ref: main
+      ref: feature/router-diario
       path: components
-    components: [snifzig_capture]
+    components: [snifzig_router]
     refresh: 1min
 
 esp32:
@@ -20,32 +28,153 @@ esp32:
   framework:
     type: esp-idf
     sdkconfig_options:
-      CONFIG_IEEE802154_ENABLED: "y"
-      CONFIG_IEEE802154_RX_BUFFER_SIZE: "20"
-      CONFIG_MBEDTLS_CERTIFICATE_BUNDLE: "y"
-    advanced:
-      include_builtin_idf_components:
-        - ieee802154
-        - esp_http_client
-        - mbedtls
+      CONFIG_ZB_ENABLED: 'y'
+      CONFIG_ZB_ZCZR: 'y'
+
+snifzig_router:
+  id: mesh
 
 wifi:
+  id: station
+  enable_on_boot: false
   ssid: !secret snifzig_wifi_ssid
   password: !secret snifzig_wifi_password
   reboot_timeout: 0s
   power_save_mode: none
   ap:
-    ssid: "Snifzig"
+    ssid: Snifzig
     ap_timeout: 30s
 
 captive_portal:
-
 logger:
-  level: INFO
-
 ota:
   - platform: esphome
 
-snifzig_capture:
-  channel: 11
-  ntfy_publish_url: "${ntfy_publish_url}"
+http_request:
+  timeout: 12s
+  verify_ssl: true
+
+globals:
+  - id: wifi_mode
+    type: int
+    initial_value: '0'  # 0 router, 1 relatório, 2 manutenção
+  - id: sent
+    type: bool
+    initial_value: 'false'
+
+output:
+  - platform: gpio
+    id: board_led
+    pin: {number: GPIO15, inverted: true, ignore_strapping_warning: true}
+
+switch:
+  - platform: gpio
+    id: rf_enable
+    pin: {number: GPIO3, inverted: true}
+    restore_mode: ALWAYS_ON
+  - platform: gpio
+    id: rf_external
+    pin: GPIO14
+    restore_mode: ALWAYS_OFF
+
+binary_sensor:
+  - platform: gpio
+    id: boot_key
+    pin: {number: GPIO9, inverted: true, mode: INPUT_PULLUP, ignore_strapping_warning: true}
+    filters: [delayed_on: 30ms, delayed_off: 30ms]
+    on_click:
+      - min_length: 40ms
+        max_length: 4999ms
+        then:
+          - if:
+              condition:
+                lambda: return id(wifi_mode) == 0;
+              then:
+                - script.execute: {id: wifi_session, purpose: 2}
+      - min_length: 5s
+        max_length: 1h
+        then:
+          - if:
+              condition:
+                lambda: return id(wifi_mode) == 0;
+              then:
+                - lambda: id(mesh).pair();
+
+interval:
+  - interval: 1s
+    then:
+      - if:
+          condition:
+            lambda: return id(wifi_mode) == 0 && id(mesh).report_due();
+          then:
+            - script.execute: {id: wifi_session, purpose: 1}
+  - interval: 100ms
+    then:
+      - lambda: |-
+          const uint32_t t = millis() % 2000;
+          bool on;
+          if (id(wifi_mode) == 0) on = id(mesh).joined() ? (t % 1000 < 100) : (t % 400 < 100);
+          else if (!id(station).is_connected()) on = t < 100 || (t >= 200 && t < 300) || (t >= 400 && t < 500);
+          else on = id(wifi_mode) == 2;
+          if (on) id(board_led).turn_on(); else id(board_led).turn_off();
+
+script:
+  - id: wifi_session
+    mode: single
+    parameters: {purpose: int}
+    then:
+      - lambda: id(wifi_mode) = purpose;
+      - wait_until:
+          condition:
+            lambda: return id(mesh).stop();
+          timeout: 10s
+      - wait_until:
+          condition:
+            lambda: return id(mesh).stopped();
+          timeout: 10s
+      - if:
+          condition:
+            lambda: return id(mesh).stopped();
+          then:
+            - if:
+                condition:
+                  lambda: return purpose == 1;
+                then:
+                  - lambda: id(mesh).freeze_report();
+            - wifi.enable:
+            - if:
+                condition:
+                  lambda: return purpose == 2;
+                then:
+                  - delay: 10min
+                else:
+                  - wait_until:
+                      condition: wifi.connected
+                      timeout: 45s
+                  - lambda: id(sent) = true;
+                  - while:
+                      condition:
+                        lambda: return id(station).is_connected() && id(mesh).has_page() && id(sent);
+                      then:
+                        - lambda: id(sent) = false;
+                        - http_request.post:
+                            url: ${ntfy_publish_url}
+                            request_headers:
+                              Content-Type: text/plain; charset=utf-8
+                              Authorization: "${ntfy_authorization}"
+                            body: !lambda return id(mesh).page();
+                            on_response:
+                              then:
+                                - lambda: |-
+                                    id(sent) = response->status_code >= 200 && response->status_code < 300;
+                                    if (id(sent)) id(mesh).accepted();
+                        - delay: 10ms
+                  - lambda: id(mesh).defer_retry();
+            - wifi.disable:
+            - wait_until:
+                condition:
+                  lambda: return id(station).is_disabled() && !id(station).is_ap_active();
+            - lambda: id(mesh).start();
+          else:
+            - logger.log: "Falha ao parar Zigbee. Wi-Fi continua desligado."
+      - lambda: id(wifi_mode) = 0;

@@ -1,0 +1,23 @@
+name: Build XIAO ESP32-C6
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  firmware:
+    runs-on: ubuntu-latest
+    container: ghcr.io/esphome/esphome:2026.11.1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile checked-out firmware
+        shell: bash
+        run: |
+          cp secrets.yaml.example secrets.yaml
+          python3 - <<'PY'
+          from pathlib import Path
+          config = Path("snifzig.yaml").read_text()
+          start = config.index("    source:") if "    source:" in config else config.index("  - source:")
+          end = config.index("esp32:", start)
+          Path("ci.yaml").write_text(config[:start] + "  - source: components\n    components: [snifzig_router]\n\n" + config[end:])
+          PY
+          esphome config ci.yaml
+          esphome compile ci.yaml
