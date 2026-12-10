@@ -28,7 +28,7 @@ class Router : public Component {
   enum class State { OFF, STARTING, RUNNING, STOPPING, ERROR };
   struct Peer {
     uint16_t address{};
-    uint32_t child_samples{}, other_samples{}, episodes{}, last_sample{}, lqi_sum{}, signal_samples{};
+    uint32_t child_samples{}, other_samples{}, episodes{}, first_sample{}, last_sample{}, lqi_sum{}, signal_samples{};
     int32_t rssi_sum{};
     uint8_t min_lqi{255};
   };

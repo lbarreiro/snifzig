@@ -3,10 +3,7 @@
 #include "ezbee/zha.h"
 #include "ezbee/zcl/cluster/basic_desc.h"
 #include "ezbee/zcl/cluster/identify_desc.h"
-#if __has_include("ezbee/mac.h")
 #include "ezbee/mac.h"
-#define SNIFZIG_MAC_COUNTERS
-#endif
 #include "esphome/core/hal.h"
 #include "esphome/core/log.h"
 
@@ -122,7 +119,6 @@ bool Router::stop() {
 }
 
 void Router::read_traffic() {
-#ifdef SNIFZIG_MAC_COUNTERS
   ezb_mac_counters_t c{};
   if (ezb_mac_get_counters(&c) != EZB_ERR_NONE) return;
   uint32_t rx = c.rx_unicast + c.rx_broadcast;
@@ -134,7 +130,6 @@ void Router::read_traffic() {
   last_tx_ = tx;
   last_failed_ = c.tx_unicast_fail;
   have_traffic_ = true;
-#endif
 }
 
 void Router::sample() {
@@ -151,6 +146,7 @@ void Router::sample() {
     if (!ieee || ieee == UINT64_MAX) continue;
     if (!peers_.count(ieee) && peers_.size() >= 96) { ++overflow_; continue; }
     auto &p = peers_[ieee];
+    if (!p.signal_samples) p.first_sample = sequence_;
     if (!p.signal_samples || p.last_sample + 1 != sequence_) ++p.episodes;
     p.address = info.short_addr;
     p.last_sample = sequence_;
@@ -207,9 +203,9 @@ void Router::freeze_report() {
     append_line(line);
   } else append_line("Contadores MAC indisponíveis nesta janela.\n");
   for (const auto &[ieee, p] : peers_) {
-    snprintf(line, sizeof(line), "%016llX (%04X) | filho ~%lu min | outro vizinho ~%lu min | períodos observados %lu | LQI méd/mín %lu/%u | RSSI méd %ld dBm\n",
+    snprintf(line, sizeof(line), "%016llX (%04X) | filho ~%lu min | outro vizinho ~%lu min | períodos %lu | primeiro/último min %lu/%lu | LQI méd/mín %lu/%u | RSSI méd %ld dBm\n",
       (unsigned long long)ieee, p.address, (unsigned long)p.child_samples, (unsigned long)p.other_samples,
-      (unsigned long)p.episodes, (unsigned long)(p.lqi_sum/p.signal_samples), p.min_lqi, (long)(p.rssi_sum/(int32_t)p.signal_samples));
+      (unsigned long)p.episodes, (unsigned long)p.first_sample, (unsigned long)p.last_sample, (unsigned long)(p.lqi_sum/p.signal_samples), p.min_lqi, (long)(p.rssi_sum/(int32_t)p.signal_samples));
     append_line(line);
   }
   if (overflow_) append_line("Limite de 96 dispositivos atingido; há observações omitidas.\n");

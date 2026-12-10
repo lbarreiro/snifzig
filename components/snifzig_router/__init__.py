@@ -14,7 +14,7 @@ CONFIG_SCHEMA = cv.All(cv.Schema({cv.GenerateID(): cv.declare_id(Router)}).exten
 
 
 async def to_code(config):
-    esp32.add_idf_component(name="espressif/esp-zigbee-lib", ref="2.0.5")
+    esp32.add_idf_component(name="espressif/esp-zigbee-lib", ref="2.1.1")
     esp32.require_mbedtls_tls_extras({"CONFIG_MBEDTLS_CCM_C"})
     esp32.add_idf_sdkconfig_option("CONFIG_ZB_ENABLED", True)
     esp32.add_idf_sdkconfig_option("CONFIG_ZB_ZCZR", True)
