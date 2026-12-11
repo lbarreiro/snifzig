@@ -20,6 +20,7 @@ class Router : public Component {
   bool stopped() const { return state_ == State::OFF; }
   bool joined() const { return joined_; }
   void pair() { pairing_pending_ = true; }
+  bool pairing() const { return state_ == State::RUNNING && steering_; }
   bool try_pair();
   void freeze_report();
   bool take_wifi_request();
@@ -44,6 +45,7 @@ class Router : public Component {
   void read_traffic();
   void append_line(const std::string &line);
   std::atomic<State> state_{State::OFF};
+  std::atomic<bool> steering_{false};
   std::atomic<bool> joined_{false};
   std::atomic<unsigned> retry_mode_{0};
   uint32_t last_sample_ms_{}, opened_ms_{}, retry_ms_{}, retry_join_ms_{}, sequence_{}, missed_{};

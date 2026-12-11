@@ -51,17 +51,29 @@ void Router::start() {
 
 bool Router::setup_network() {
   auto device = ezb_af_create_device_desc();
-  ezb_zha_mains_power_outlet_config_t config = EZB_ZHA_MAINS_POWER_OUTLET_CONFIG();
-  auto endpoint = ezb_zha_create_mains_power_outlet(WIFI_ENDPOINT, &config);
-  if (!device || !endpoint) return false;
-  auto basic = ezb_af_endpoint_get_cluster_desc(endpoint, EZB_ZCL_CLUSTER_ID_BASIC, EZB_ZCL_CLUSTER_SERVER);
-  if (!basic) return false;
+  ezb_af_ep_config_t config{};
+  config.ep_id = 1;
+  config.app_profile_id = EZB_AF_HA_PROFILE_ID;
+  config.app_device_id = EZB_ZHA_RANGE_EXTENDER_DEVICE_ID;
+  auto ep = ezb_af_create_endpoint_desc(&config);
+  ezb_zcl_basic_cluster_config_t basic{};
+  basic.zcl_version = EZB_ZCL_BASIC_ZCL_VERSION_DEFAULT_VALUE;
+  basic.power_source = 1;  // Mains, single phase
+  auto cluster = ezb_zcl_basic_create_cluster_desc(&basic, EZB_ZCL_CLUSTER_SERVER);
+  ezb_zcl_identify_cluster_config_t identify{};
+  auto ident = ezb_zcl_identify_create_cluster_desc(&identify, EZB_ZCL_CLUSTER_SERVER);
   static const uint8_t model[] = {7,'S','n','i','f','z','i','g'};
   static const uint8_t maker[] = {9,'l','b','a','r','r','e','i','r','o'};
-  // Optional identity attributes must not prevent network commissioning.
-  ezb_zcl_basic_cluster_desc_add_attr(basic, EZB_ZCL_ATTR_BASIC_MODEL_IDENTIFIER_ID, model);
-  ezb_zcl_basic_cluster_desc_add_attr(basic, EZB_ZCL_ATTR_BASIC_MANUFACTURER_NAME_ID, maker);
-  return ezb_af_device_add_endpoint_desc(device, endpoint) == EZB_ERR_NONE &&
+  if (!device || !ep || !cluster || !ident) return false;
+  ezb_zha_mains_power_outlet_config_t wifi_config = EZB_ZHA_MAINS_POWER_OUTLET_CONFIG();
+  auto wifi_ep = ezb_zha_create_mains_power_outlet(WIFI_ENDPOINT, &wifi_config);
+  if (!wifi_ep) return false;
+  return ezb_zcl_basic_cluster_desc_add_attr(cluster, EZB_ZCL_ATTR_BASIC_MODEL_IDENTIFIER_ID, model) == EZB_ERR_NONE &&
+         ezb_zcl_basic_cluster_desc_add_attr(cluster, EZB_ZCL_ATTR_BASIC_MANUFACTURER_NAME_ID, maker) == EZB_ERR_NONE &&
+         ezb_af_endpoint_add_cluster_desc(ep, cluster) == EZB_ERR_NONE &&
+         ezb_af_endpoint_add_cluster_desc(ep, ident) == EZB_ERR_NONE &&
+         ezb_af_device_add_endpoint_desc(device, ep) == EZB_ERR_NONE &&
+         ezb_af_device_add_endpoint_desc(device, wifi_ep) == EZB_ERR_NONE &&
          ezb_af_device_desc_register(device) == EZB_ERR_NONE;
 }
 
@@ -76,13 +88,7 @@ void Router::task(void *arg) {
   if (esp_zigbee_init(&cfg) == ESP_OK) {
     ezb_bdb_set_router_rejoin_required(true);
     ezb_aps_secur_enable_distributed_security(false);
-    // Search every 2.4 GHz Zigbee channel, including networks on 11 and 25.
-    const auto primary = ezb_bdb_set_primary_channel_set(0x07FFF800u);
-    const auto secondary = ezb_bdb_set_secondary_channel_set(0);
-    if (primary != EZB_ERR_NONE || secondary != EZB_ERR_NONE)
-      ESP_LOGE(TAG, "Falha na seleção de canais Zigbee: %d / %d", int(primary), int(secondary));
-    if (primary == EZB_ERR_NONE && secondary == EZB_ERR_NONE &&
-        ezb_app_signal_add_handler(signal) == EZB_ERR_NONE &&
+    if (ezb_app_signal_add_handler(signal) == EZB_ERR_NONE &&
         self->setup_network() && esp_zigbee_start(false) == ESP_OK) {
       self->state_ = State::RUNNING;
       esp_zigbee_launch_mainloop();
@@ -93,6 +99,7 @@ void Router::task(void *arg) {
     ESP_LOGW(TAG, "Falha ao iniciar Zigbee");
     clean = false;
   }
+  self->steering_ = false;
   self->joined_ = false;
   self->state_ = clean ? State::OFF : State::ERROR;
   if (!clean) ESP_LOGE(TAG, "Zigbee initialization or shutdown failed");
@@ -108,16 +115,19 @@ bool Router::signal(const ezb_app_signal_t *event) {
              type == EZB_BDB_SIGNAL_STEERING) {
     auto status = *static_cast<const ezb_bdb_comm_status_t *>(ezb_app_signal_get_params(event));
     ESP_LOGI(TAG, "Zigbee %s: estado 0x%02x", ezb_app_signal_to_string(type), unsigned(status));
+    router->steering_ = false;
     if (status != EZB_BDB_STATUS_SUCCESS) {
       router->retry_mode_ = type == EZB_BDB_SIGNAL_STEERING ? EZB_BDB_MODE_NETWORK_STEERING : EZB_BDB_MODE_INITIALIZATION;
     } else if (type != EZB_BDB_SIGNAL_STEERING && ezb_bdb_is_factory_new()) {
-      if (ezb_bdb_start_top_level_commissioning(EZB_BDB_MODE_NETWORK_STEERING) != EZB_ERR_NONE)
+      router->steering_ = ezb_bdb_start_top_level_commissioning(EZB_BDB_MODE_NETWORK_STEERING) == EZB_ERR_NONE;
+      if (!router->steering_)
         router->retry_mode_ = EZB_BDB_MODE_NETWORK_STEERING;
     } else {
       router->joined_ = true;
       router->retry_mode_ = 0;
     }
   } else if (type == EZB_ZDO_SIGNAL_LEAVE) {
+    router->steering_ = false;
     router->joined_ = false;
     auto *leave = static_cast<const ezb_zdo_signal_leave_params_t *>(ezb_app_signal_get_params(event));
     if (leave && leave->leave_type == EZB_ZDO_LEAVE_TYPE_RESET) esp_zigbee_factory_reset();
@@ -128,12 +138,8 @@ bool Router::signal(const ezb_app_signal_t *event) {
 bool Router::try_pair() {
   if (state_ != State::RUNNING || !esp_zigbee_lock_acquire(0)) return false;
   ESP_LOGI(TAG, "BOOT: a iniciar novo emparelhamento Zigbee");
-  if (ezb_bdb_is_factory_new()) {
-    retry_mode_ = EZB_BDB_MODE_NETWORK_STEERING;
-    retry_join_ms_ = millis() - 10000;
-  } else {
-    esp_zigbee_factory_reset();
-  }
+  if (joined_) ezb_bdb_reset_via_local_action();
+  else esp_zigbee_factory_reset();
   esp_zigbee_lock_release();
   return true;
 }
@@ -209,6 +215,8 @@ void Router::loop() {
     if (mode && ezb_bdb_start_top_level_commissioning(static_cast<ezb_bdb_comm_mode_mask_t>(mode)) != EZB_ERR_NONE) {
       retry_mode_ = mode;
       ESP_LOGW(TAG, "Pedido Zigbee recusado. Nova tentativa em 10 s");
+    } else if (mode == EZB_BDB_MODE_NETWORK_STEERING) {
+      steering_ = true;
     }
     esp_zigbee_lock_release();
   }
