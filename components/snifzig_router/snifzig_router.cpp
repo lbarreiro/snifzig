@@ -13,6 +13,7 @@ namespace esphome::snifzig_router {
 static constexpr uint32_t MINUTE = 60000, DAY = 1440 * MINUTE;
 static constexpr const char *TAG = "snifzig";
 static Router *router;
+static constexpr uint8_t WIFI_ENDPOINT = 2;
 
 void Router::setup() {
   router = this;
@@ -43,15 +44,19 @@ bool Router::setup_network() {
   auto ident = ezb_zcl_identify_create_cluster_desc(&identify, EZB_ZCL_CLUSTER_SERVER);
   static const uint8_t model[] = {7,'S','n','i','f','z','i','g'};
   static const uint8_t maker[] = {9,'l','b','a','r','r','e','i','r','o'};
+  config.ep_id = WIFI_ENDPOINT;
+  config.app_device_id = EZB_ZHA_ON_OFF_OUTPUT_DEVICE_ID;
+  auto wifi_ep = ezb_af_create_endpoint_desc(&config);
   ezb_zcl_on_off_cluster_config_t maintenance_config{};
   auto maintenance = ezb_zcl_on_off_create_cluster_desc(&maintenance_config, EZB_ZCL_CLUSTER_SERVER);
-  if (!device || !ep || !cluster || !ident || !maintenance) return false;
+  if (!device || !ep || !cluster || !ident || !wifi_ep || !maintenance) return false;
   return ezb_zcl_basic_cluster_desc_add_attr(cluster, EZB_ZCL_ATTR_BASIC_MODEL_IDENTIFIER_ID, model) == EZB_ERR_NONE &&
          ezb_zcl_basic_cluster_desc_add_attr(cluster, EZB_ZCL_ATTR_BASIC_MANUFACTURER_NAME_ID, maker) == EZB_ERR_NONE &&
          ezb_af_endpoint_add_cluster_desc(ep, cluster) == EZB_ERR_NONE &&
          ezb_af_endpoint_add_cluster_desc(ep, ident) == EZB_ERR_NONE &&
-         ezb_af_endpoint_add_cluster_desc(ep, maintenance) == EZB_ERR_NONE &&
+         ezb_af_endpoint_add_cluster_desc(wifi_ep, maintenance) == EZB_ERR_NONE &&
          ezb_af_device_add_endpoint_desc(device, ep) == EZB_ERR_NONE &&
+         ezb_af_device_add_endpoint_desc(device, wifi_ep) == EZB_ERR_NONE &&
          ezb_af_device_desc_register(device) == EZB_ERR_NONE;
 }
 
@@ -103,11 +108,17 @@ bool Router::signal(const ezb_app_signal_t *event) {
   return true;
 }
 
-void Router::pair() {
-  if (state_ != State::RUNNING || !esp_zigbee_lock_acquire(pdMS_TO_TICKS(100))) return;
-  if (joined_) ezb_bdb_reset_via_local_action();
-  else esp_zigbee_factory_reset();
+bool Router::try_pair() {
+  if (state_ != State::RUNNING || !esp_zigbee_lock_acquire(0)) return false;
+  ESP_LOGI(TAG, "BOOT: a iniciar novo emparelhamento Zigbee");
+  if (ezb_bdb_is_factory_new()) {
+    retry_mode_ = EZB_BDB_MODE_NETWORK_STEERING;
+    retry_join_ms_ = millis() - 10000;
+  } else {
+    esp_zigbee_factory_reset();
+  }
   esp_zigbee_lock_release();
+  return true;
 }
 
 bool Router::stop() {
@@ -184,13 +195,13 @@ void Router::loop() {
 
 bool Router::take_wifi_request() {
   if (state_ != State::RUNNING || !joined_ || !esp_zigbee_lock_acquire(0)) return false;
-  auto attr = ezb_zcl_get_attr_desc(1, EZB_ZCL_CLUSTER_ID_ON_OFF, EZB_ZCL_CLUSTER_SERVER,
+  auto attr = ezb_zcl_get_attr_desc(WIFI_ENDPOINT, EZB_ZCL_CLUSTER_ID_ON_OFF, EZB_ZCL_CLUSTER_SERVER,
                                     EZB_ZCL_ATTR_ON_OFF_ON_OFF_ID, EZB_ZCL_STD_MANUF_CODE);
   uint8_t on = 0;
   bool requested = attr && ezb_zcl_attr_desc_get_value(attr, &on) == EZB_ERR_NONE && on;
   if (requested) {
     on = 0;
-    ezb_zcl_set_attr_value(1, EZB_ZCL_CLUSTER_ID_ON_OFF, EZB_ZCL_CLUSTER_SERVER,
+    ezb_zcl_set_attr_value(WIFI_ENDPOINT, EZB_ZCL_CLUSTER_ID_ON_OFF, EZB_ZCL_CLUSTER_SERVER,
                            EZB_ZCL_ATTR_ON_OFF_ON_OFF_ID, EZB_ZCL_STD_MANUF_CODE, &on, false);
   }
   esp_zigbee_lock_release();

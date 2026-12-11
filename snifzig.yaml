@@ -58,6 +58,9 @@ globals:
   - id: wifi_mode
     type: int
     initial_value: '0'  # 0 router, 1 relatório, 2 manutenção
+  - id: pairing_requested
+    type: bool
+    initial_value: 'false'
   - id: sent
     type: bool
     initial_value: 'false'
@@ -91,26 +94,27 @@ binary_sensor:
                 lambda: return id(wifi_mode) == 0;
               then:
                 - script.execute: {id: wifi_session, purpose: 2}
-      - min_length: 5s
-        max_length: 1h
+    on_multi_click:
+      - timing:
+          - ON for at least 5s
         then:
-          - if:
-              condition:
-                lambda: return id(wifi_mode) == 0;
-              then:
-                - lambda: id(mesh).pair();
+          - globals.set: {id: pairing_requested, value: 'true'}
+          - logger.log: "BOOT longo reconhecido. Solta para emparelhar."
 
 interval:
   - interval: 1s
     then:
+      - lambda: |-
+          if (id(pairing_requested) && !id(boot_key).state && id(wifi_mode) == 0 && id(mesh).try_pair())
+            id(pairing_requested) = false;
       - if:
           condition:
-            lambda: return id(wifi_mode) == 0 && id(mesh).take_wifi_request();
+            lambda: return !id(pairing_requested) && id(wifi_mode) == 0 && id(mesh).take_wifi_request();
           then:
             - script.execute: {id: wifi_session, purpose: 2}
       - if:
           condition:
-            lambda: return id(wifi_mode) == 0 && id(mesh).report_due();
+            lambda: return !id(pairing_requested) && id(wifi_mode) == 0 && id(mesh).report_due();
           then:
             - script.execute: {id: wifi_session, purpose: 1}
   - interval: 100ms
@@ -118,7 +122,8 @@ interval:
       - lambda: |-
           const uint32_t t = millis() % 2000;
           bool on;
-          if (id(wifi_mode) == 0) on = id(mesh).joined() ? (t % 1000 < 100) : (t % 400 < 100);
+          if (id(pairing_requested)) on = t % 200 < 100;
+          else if (id(wifi_mode) == 0) on = id(mesh).joined() ? (t % 1000 < 100) : (t % 400 < 100);
           else if (!id(station).is_connected()) on = t < 100 || (t >= 200 && t < 300) || (t >= 400 && t < 500);
           else on = id(wifi_mode) == 2;
           if (on) id(board_led).turn_on(); else id(board_led).turn_off();
@@ -151,7 +156,10 @@ script:
                 condition:
                   lambda: return purpose == 2;
                 then:
-                  - delay: 10min
+                  - wait_until:
+                      condition:
+                        lambda: return id(pairing_requested);
+                      timeout: 10min
                 else:
                   - wait_until:
                       condition: wifi.connected

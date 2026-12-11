@@ -12,9 +12,9 @@ export default {
     ],
     toZigbee: [{
         key: ['abrir_wifi'],
-        convertSet: async (entity, key, value) => {
+        convertSet: async (entity, key, value, meta) => {
             if (value !== 'abrir') throw new Error('Valor esperado: abrir');
-            await entity.command('genOnOff', 'on', {}, {});
+            await meta.device.getEndpoint(2).command('genOnOff', 'on', {}, {});
         },
     }],
 };

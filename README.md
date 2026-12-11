@@ -20,12 +20,12 @@ Mantém snifzig_wifi_ssid e snifzig_wifi_password no secrets.yaml. Define snifzi
 
 - Pulso por segundo em Zigbee associado. Piscar rápido durante o emparelhamento.
 - BOOT curto e soltar abre Wi-Fi/OTA por dez minutos. Três pulsos rápidos a cada dois segundos indicam espera por Wi-Fi. O portal Snifzig fica disponível após 30 segundos nessa espera. LED fixo com OTA ligada à rede.
-- Em Zigbee, manter BOOT cinco segundos e soltar pede novo emparelhamento. Abre primeiro a entrada no coordenador. O reset da associação reinicia o dispositivo.
+- Mantém BOOT até o LED piscar cinco vezes por segundo e solta. O pedido também fecha a janela de manutenção Wi-Fi. Abre primeiro a entrada no coordenador. O reset da associação reinicia o dispositivo.
 - Durante envio por Wi-Fi o LED apaga-se quando há ligação. O router fica temporariamente indisponível durante o envio e a manutenção. A stack Zigbee para antes de ativar o Wi-Fi e só é reiniciada depois de o Wi-Fi desligar. Nenhuma destas pausas ordena a saída da rede.
 
 ## Botão Abrir Wi-Fi no Home Assistant
 
-Instala o firmware. O Snifzig anuncia o cluster Zigbee On/Off no endpoint 1. Com a descoberta Home Assistant ativa, o Zigbee2MQTT pode expor um interruptor através da definição automática. Se já estava emparelhado, repete a entrevista para atualizar os clusters. Ligar o interruptor abre a mesma janela de manutenção de dez minutos do BOOT curto. O conversor externo snifzig.mjs é opcional para quem preferir um botão com o nome Abrir Wi-Fi.
+Instala o firmware. O Snifzig anuncia o cluster Zigbee On/Off num endpoint de saída dedicado (2), além do endpoint de router (1). Com a descoberta Home Assistant ativa, o Zigbee2MQTT pode expor um interruptor através da definição automática. Se já estava emparelhado, repete a entrevista para atualizar os clusters. Ligar o interruptor abre a mesma janela de manutenção de dez minutos do BOOT curto. O conversor externo snifzig.mjs é opcional para quem preferir um botão com o nome Abrir Wi-Fi.
 
 ## Relatório
 
