@@ -14,12 +14,12 @@ packages:
   snifzig: github://lbarreiro/snifzig/snifzig.yaml@feature/router-diario
 ```
 
-No secrets.yaml mantém snifzig_wifi_ssid e snifzig_wifi_password e define snifzig_ap_password (8 a 63 caracteres) e snifzig_ota_password com palavras-passe locais distintas. Define snifzig_ntfy_url com o URL completo do tópico. Se necessário, define também a substituição ntfy_authorization. A opção external_antenna é false para a antena interna e true para uma antena externa ligada. Para a primeira passagem do sniffer ao router usa USB para instalar também a tabela de partições. Para OTA posteriores toca brevemente em BOOT.
+No secrets.yaml mantém snifzig_wifi_ssid e snifzig_wifi_password. Define snifzig_ntfy_url com o URL completo do tópico. Se necessário, define também a substituição ntfy_authorization. A opção external_antenna é false para a antena interna e true para uma antena externa ligada. Para a primeira passagem do sniffer ao router usa USB para instalar também a tabela de partições. Para OTA posteriores toca brevemente em BOOT.
 
 ## LED e botão
 
 - Pulso por segundo em Zigbee associado. Piscar rápido durante o emparelhamento.
-- BOOT curto e soltar abre Wi-Fi/OTA por dez minutos. Três pulsos rápidos a cada dois segundos indicam espera por Wi-Fi. O portal Snifzig fica disponível após 30 segundos nessa espera. LED fixo com OTA ligada à rede.
+- BOOT curto e soltar abre Wi-Fi/OTA por dez minutos. Três pulsos rápidos a cada dois segundos indicam espera por Wi-Fi. Se a ligação falhar durante 30 segundos, liga-te à rede aberta Snifzig. No portal, seleciona uma rede detetada ou introduz um SSID oculto e indica a palavra-passe dessa rede, se aplicável. A OTA está disponível sem palavra-passe durante a janela Wi-Fi. LED fixo com OTA ligada à rede.
 - Mantém BOOT até o LED piscar cinco vezes por segundo e solta. O pedido também fecha a janela de manutenção Wi-Fi. Abre primeiro a entrada no coordenador. O reset da associação reinicia o dispositivo.
 - Durante envio por Wi-Fi o LED apaga-se quando há ligação. O router fica temporariamente indisponível durante o envio e a manutenção. A stack Zigbee para antes de ativar o Wi-Fi e só é reiniciada depois de o Wi-Fi desligar. Nenhuma destas pausas ordena a saída da rede.
 
