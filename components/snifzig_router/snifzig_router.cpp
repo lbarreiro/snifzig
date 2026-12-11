@@ -91,7 +91,13 @@ void Router::task(void *arg) {
   if (esp_zigbee_init(&cfg) == ESP_OK) {
     ezb_bdb_set_router_rejoin_required(true);
     ezb_aps_secur_enable_distributed_security(false);
-    if (ezb_app_signal_add_handler(signal) == EZB_ERR_NONE &&
+    // Search every 2.4 GHz Zigbee channel, including networks on 11 and 25.
+    const auto primary = ezb_bdb_set_primary_channel_set(0x07FFF800u);
+    const auto secondary = ezb_bdb_set_secondary_channel_set(0);
+    if (primary != EZB_ERR_NONE || secondary != EZB_ERR_NONE)
+      ESP_LOGE(TAG, "Falha na seleção de canais Zigbee: %d / %d", int(primary), int(secondary));
+    if (primary == EZB_ERR_NONE && secondary == EZB_ERR_NONE &&
+        ezb_app_signal_add_handler(signal) == EZB_ERR_NONE &&
         self->setup_network() && esp_zigbee_start(false) == ESP_OK) {
       self->state_ = State::RUNNING;
       esp_zigbee_launch_mainloop();
@@ -116,6 +122,7 @@ bool Router::signal(const ezb_app_signal_t *event) {
   } else if (type == EZB_BDB_SIGNAL_DEVICE_FIRST_START || type == EZB_BDB_SIGNAL_DEVICE_REBOOT ||
              type == EZB_BDB_SIGNAL_STEERING) {
     auto status = *static_cast<const ezb_bdb_comm_status_t *>(ezb_app_signal_get_params(event));
+    ESP_LOGI(TAG, "Zigbee %s: estado 0x%02x", ezb_app_signal_to_string(type), unsigned(status));
     if (status != EZB_BDB_STATUS_SUCCESS) {
       router->retry_mode_ = type == EZB_BDB_SIGNAL_STEERING ? EZB_BDB_MODE_NETWORK_STEERING : EZB_BDB_MODE_INITIALIZATION;
     } else if (type != EZB_BDB_SIGNAL_STEERING && ezb_bdb_is_factory_new()) {
