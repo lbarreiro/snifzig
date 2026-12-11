@@ -51,32 +51,17 @@ void Router::start() {
 
 bool Router::setup_network() {
   auto device = ezb_af_create_device_desc();
-  ezb_af_ep_config_t config{};
-  config.ep_id = 1;
-  config.app_profile_id = EZB_AF_HA_PROFILE_ID;
-  config.app_device_id = EZB_ZHA_RANGE_EXTENDER_DEVICE_ID;
-  auto ep = ezb_af_create_endpoint_desc(&config);
-  ezb_zcl_basic_cluster_config_t basic{};
-  basic.zcl_version = EZB_ZCL_BASIC_ZCL_VERSION_DEFAULT_VALUE;
-  basic.power_source = 1;  // Mains, single phase
-  auto cluster = ezb_zcl_basic_create_cluster_desc(&basic, EZB_ZCL_CLUSTER_SERVER);
-  ezb_zcl_identify_cluster_config_t identify{};
-  auto ident = ezb_zcl_identify_create_cluster_desc(&identify, EZB_ZCL_CLUSTER_SERVER);
+  ezb_zha_mains_power_outlet_config_t config = EZB_ZHA_MAINS_POWER_OUTLET_CONFIG();
+  auto endpoint = ezb_zha_create_mains_power_outlet(WIFI_ENDPOINT, &config);
+  if (!device || !endpoint) return false;
+  auto basic = ezb_af_endpoint_get_cluster_desc(endpoint, EZB_ZCL_CLUSTER_ID_BASIC, EZB_ZCL_CLUSTER_SERVER);
+  if (!basic) return false;
   static const uint8_t model[] = {7,'S','n','i','f','z','i','g'};
   static const uint8_t maker[] = {9,'l','b','a','r','r','e','i','r','o'};
-  config.ep_id = WIFI_ENDPOINT;
-  config.app_device_id = EZB_ZHA_ON_OFF_OUTPUT_DEVICE_ID;
-  auto wifi_ep = ezb_af_create_endpoint_desc(&config);
-  ezb_zcl_on_off_cluster_config_t maintenance_config{};
-  auto maintenance = ezb_zcl_on_off_create_cluster_desc(&maintenance_config, EZB_ZCL_CLUSTER_SERVER);
-  if (!device || !ep || !cluster || !ident || !wifi_ep || !maintenance) return false;
-  return ezb_zcl_basic_cluster_desc_add_attr(cluster, EZB_ZCL_ATTR_BASIC_MODEL_IDENTIFIER_ID, model) == EZB_ERR_NONE &&
-         ezb_zcl_basic_cluster_desc_add_attr(cluster, EZB_ZCL_ATTR_BASIC_MANUFACTURER_NAME_ID, maker) == EZB_ERR_NONE &&
-         ezb_af_endpoint_add_cluster_desc(ep, cluster) == EZB_ERR_NONE &&
-         ezb_af_endpoint_add_cluster_desc(ep, ident) == EZB_ERR_NONE &&
-         ezb_af_endpoint_add_cluster_desc(wifi_ep, maintenance) == EZB_ERR_NONE &&
-         ezb_af_device_add_endpoint_desc(device, ep) == EZB_ERR_NONE &&
-         ezb_af_device_add_endpoint_desc(device, wifi_ep) == EZB_ERR_NONE &&
+  // Optional identity attributes must not prevent network commissioning.
+  ezb_zcl_basic_cluster_desc_add_attr(basic, EZB_ZCL_ATTR_BASIC_MODEL_IDENTIFIER_ID, model);
+  ezb_zcl_basic_cluster_desc_add_attr(basic, EZB_ZCL_ATTR_BASIC_MANUFACTURER_NAME_ID, maker);
+  return ezb_af_device_add_endpoint_desc(device, endpoint) == EZB_ERR_NONE &&
          ezb_af_device_desc_register(device) == EZB_ERR_NONE;
 }
 

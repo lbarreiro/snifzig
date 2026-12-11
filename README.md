@@ -25,7 +25,7 @@ No secrets.yaml mantém snifzig_wifi_ssid e snifzig_wifi_password. Define snifzi
 
 ## Botão Abrir Wi-Fi no Home Assistant
 
-Instala o firmware. O Snifzig anuncia o cluster Zigbee On/Off num endpoint de saída dedicado (2), além do endpoint de router (1). Com a descoberta Home Assistant ativa, o Zigbee2MQTT pode expor um interruptor através da definição automática. Se já estava emparelhado, repete a entrevista para atualizar os clusters. Ligar o interruptor abre a mesma janela de manutenção de dez minutos do BOOT curto. O conversor externo snifzig.mjs é opcional para quem preferir um botão com o nome Abrir Wi-Fi.
+Instala o firmware. O Snifzig anuncia o cluster Zigbee On/Off no endpoint 2 com o perfil de tomada da Espressif. O C6 funciona como router Zigbee. Com a descoberta Home Assistant ativa, o Zigbee2MQTT pode expor um interruptor através da definição automática. Se já estava emparelhado, repete a entrevista para atualizar os clusters. Ligar o interruptor abre a mesma janela de manutenção de dez minutos do BOOT curto. O conversor externo snifzig.mjs é opcional para quem preferir um botão com o nome Abrir Wi-Fi.
 
 Se a transição de rádio bloquear, o firmware pode reiniciar e abrir a janela Wi-Fi de recuperação de dez minutos. Um reinício perde as estatísticas em RAM.
 
