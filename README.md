@@ -23,6 +23,10 @@ Mantém snifzig_wifi_ssid e snifzig_wifi_password no secrets.yaml. Define snifzi
 - Em Zigbee, manter BOOT cinco segundos e soltar pede novo emparelhamento. Abre primeiro a entrada no coordenador. O reset da associação reinicia o dispositivo.
 - Durante envio por Wi-Fi o LED apaga-se quando há ligação. O router fica temporariamente indisponível durante o envio e a manutenção. A stack Zigbee para antes de ativar o Wi-Fi e só é reiniciada depois de o Wi-Fi desligar. Nenhuma destas pausas ordena a saída da rede.
 
+## Botão Abrir Wi-Fi no Home Assistant
+
+Instala o firmware e carrega `zigbee2mqtt/snifzig.mjs` nos conversores externos do Zigbee2MQTT com o nome `snifzig.mjs`. Ativa a integração Home Assistant no Zigbee2MQTT. O dispositivo Snifzig expõe o botão **Abrir Wi-Fi**. Um toque envia a ordem pelo Zigbee e abre a mesma janela de manutenção de dez minutos do BOOT curto.
+
 ## Relatório
 
 A cada 24 horas desde o arranque, o C6 fecha o período e envia texto diretamente para ntfy. Faz uma leitura da tabela de vizinhos por minuto, agrupada por endereço IEEE. Mostra o endereço curto atual, minutos estimados como filho direto e como outro vizinho, períodos de observação, RSSI médio e LQI médio/mínimo. Um dispositivo pode permanecer na tabela durante o seu timeout. As interrupções de observação podem separar períodos.

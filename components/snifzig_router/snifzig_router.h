@@ -17,6 +17,7 @@ class Router : public Component {
   bool stopped() const { return state_ == State::OFF; }
   bool joined() const { return joined_; }
   void pair();
+  bool take_wifi_request();
   bool report_due() const;
   void freeze_report();
   bool has_page() const { return page_ < pages_.size(); }

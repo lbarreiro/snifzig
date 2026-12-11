@@ -3,6 +3,8 @@
 #include "ezbee/zha.h"
 #include "ezbee/zcl/cluster/basic_desc.h"
 #include "ezbee/zcl/cluster/identify_desc.h"
+#include "ezbee/zcl/cluster/on_off_desc.h"
+#include "ezbee/zcl/zcl_desc.h"
 #include "ezbee/mac.h"
 #include "esphome/core/hal.h"
 #include "esphome/core/log.h"
@@ -41,11 +43,14 @@ bool Router::setup_network() {
   auto ident = ezb_zcl_identify_create_cluster_desc(&identify, EZB_ZCL_CLUSTER_SERVER);
   static const uint8_t model[] = {7,'S','n','i','f','z','i','g'};
   static const uint8_t maker[] = {9,'l','b','a','r','r','e','i','r','o'};
-  if (!device || !ep || !cluster || !ident) return false;
+  ezb_zcl_on_off_cluster_config_t maintenance_config{};
+  auto maintenance = ezb_zcl_on_off_create_cluster_desc(&maintenance_config, EZB_ZCL_CLUSTER_SERVER);
+  if (!device || !ep || !cluster || !ident || !maintenance) return false;
   return ezb_zcl_basic_cluster_desc_add_attr(cluster, EZB_ZCL_ATTR_BASIC_MODEL_IDENTIFIER_ID, model) == EZB_ERR_NONE &&
          ezb_zcl_basic_cluster_desc_add_attr(cluster, EZB_ZCL_ATTR_BASIC_MANUFACTURER_NAME_ID, maker) == EZB_ERR_NONE &&
          ezb_af_endpoint_add_cluster_desc(ep, cluster) == EZB_ERR_NONE &&
          ezb_af_endpoint_add_cluster_desc(ep, ident) == EZB_ERR_NONE &&
+         ezb_af_endpoint_add_cluster_desc(ep, maintenance) == EZB_ERR_NONE &&
          ezb_af_device_add_endpoint_desc(device, ep) == EZB_ERR_NONE &&
          ezb_af_device_desc_register(device) == EZB_ERR_NONE;
 }
@@ -175,6 +180,21 @@ void Router::loop() {
     if (state_ == State::RUNNING) sample();
     else { ++sequence_; ++missed_; }
   }
+}
+
+bool Router::take_wifi_request() {
+  if (state_ != State::RUNNING || !joined_ || !esp_zigbee_lock_acquire(0)) return false;
+  auto attr = ezb_zcl_get_attr_desc(1, EZB_ZCL_CLUSTER_ID_ON_OFF, EZB_ZCL_CLUSTER_SERVER,
+                                    EZB_ZCL_ATTR_ON_OFF_ON_OFF_ID, EZB_ZCL_STD_MANUF_CODE);
+  uint8_t on = 0;
+  bool requested = attr && ezb_zcl_attr_desc_get_value(attr, &on) == EZB_ERR_NONE && on;
+  if (requested) {
+    on = 0;
+    ezb_zcl_set_attr_value(1, EZB_ZCL_CLUSTER_ID_ON_OFF, EZB_ZCL_CLUSTER_SERVER,
+                           EZB_ZCL_ATTR_ON_OFF_ON_OFF_ID, EZB_ZCL_STD_MANUF_CODE, &on, false);
+  }
+  esp_zigbee_lock_release();
+  return requested;
 }
 
 bool Router::report_due() const {
