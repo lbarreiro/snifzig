@@ -25,7 +25,7 @@ Mantém snifzig_wifi_ssid e snifzig_wifi_password no secrets.yaml. Define snifzi
 
 ## Botão Abrir Wi-Fi no Home Assistant
 
-Instala o firmware e carrega `zigbee2mqtt/snifzig.mjs` nos conversores externos do Zigbee2MQTT com o nome `snifzig.mjs`. Ativa a integração Home Assistant no Zigbee2MQTT. O dispositivo Snifzig expõe o botão **Abrir Wi-Fi**. Um toque envia a ordem pelo Zigbee e abre a mesma janela de manutenção de dez minutos do BOOT curto.
+Instala o firmware. O Snifzig anuncia o cluster Zigbee On/Off no endpoint 1. Com a descoberta Home Assistant ativa, o Zigbee2MQTT pode expor um interruptor através da definição automática. Se já estava emparelhado, repete a entrevista para atualizar os clusters. Ligar o interruptor abre a mesma janela de manutenção de dez minutos do BOOT curto. O conversor externo snifzig.mjs é opcional para quem preferir um botão com o nome Abrir Wi-Fi.
 
 ## Relatório
 
