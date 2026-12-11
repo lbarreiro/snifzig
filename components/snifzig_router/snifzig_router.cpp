@@ -209,6 +209,7 @@ void Router::loop() {
     reboot_for_recovery();
     return;
   }
+  if (pairing_pending_ && try_pair()) pairing_pending_ = false;
   if (state_ == State::RUNNING && retry_mode_ && now - retry_join_ms_ >= 10000 &&
       esp_zigbee_lock_acquire(pdMS_TO_TICKS(20))) {
     retry_join_ms_ = now;
@@ -224,7 +225,7 @@ void Router::loop() {
     if (state_ == State::RUNNING) sample();
     else { ++sequence_; ++missed_; }
   }
-  if (uint32_t(now - opened_ms_) >= DAY) freeze_report();
+  freeze_report();
 }
 
 bool Router::take_wifi_request() {
@@ -254,6 +255,7 @@ void Router::append_line(const std::string &line) {
 }
 
 void Router::freeze_report() {
+  if (uint32_t(millis() - opened_ms_) < DAY) return;
   ++report_no_;
   if (reports_.size() == 2) {
     ++dropped_reports_;

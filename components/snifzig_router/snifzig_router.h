@@ -19,7 +19,9 @@ class Router : public Component {
   bool stop();
   bool stopped() const { return state_ == State::OFF; }
   bool joined() const { return joined_; }
+  void pair() { pairing_pending_ = true; }
   bool try_pair();
+  void freeze_report();
   bool take_wifi_request();
   bool report_due() const;
 
@@ -38,7 +40,6 @@ class Router : public Component {
   };
   static void task(void *arg);
   bool setup_network();
-  void freeze_report();
   void sample();
   void read_traffic();
   void append_line(const std::string &line);
@@ -52,6 +53,7 @@ class Router : public Component {
   uint32_t last_start_ms_{};
   unsigned dropped_reports_{};
   bool started_before_{};
+  bool pairing_pending_{};
   uint64_t rx_{}, tx_{}, failed_{};
   uint32_t last_rx_{}, last_tx_{}, last_failed_{};
   bool have_traffic_{};
