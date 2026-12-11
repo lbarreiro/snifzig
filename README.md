@@ -14,7 +14,7 @@ packages:
   snifzig: github://lbarreiro/snifzig/snifzig.yaml@feature/router-diario
 ```
 
-Mantém snifzig_wifi_ssid e snifzig_wifi_password no secrets.yaml. Define snifzig_ntfy_url com o URL completo do tópico. Se necessário, define também a substituição ntfy_authorization. A opção external_antenna é false para a antena interna e true para uma antena externa ligada. Para a primeira passagem do sniffer ao router usa USB para instalar também a tabela de partições. Para OTA posteriores toca brevemente em BOOT.
+No secrets.yaml mantém snifzig_wifi_ssid e snifzig_wifi_password e define snifzig_ap_password (8 a 63 caracteres) e snifzig_ota_password com palavras-passe locais distintas. Define snifzig_ntfy_url com o URL completo do tópico. Se necessário, define também a substituição ntfy_authorization. A opção external_antenna é false para a antena interna e true para uma antena externa ligada. Para a primeira passagem do sniffer ao router usa USB para instalar também a tabela de partições. Para OTA posteriores toca brevemente em BOOT.
 
 ## LED e botão
 
@@ -27,10 +27,12 @@ Mantém snifzig_wifi_ssid e snifzig_wifi_password no secrets.yaml. Define snifzi
 
 Instala o firmware. O Snifzig anuncia o cluster Zigbee On/Off num endpoint de saída dedicado (2), além do endpoint de router (1). Com a descoberta Home Assistant ativa, o Zigbee2MQTT pode expor um interruptor através da definição automática. Se já estava emparelhado, repete a entrevista para atualizar os clusters. Ligar o interruptor abre a mesma janela de manutenção de dez minutos do BOOT curto. O conversor externo snifzig.mjs é opcional para quem preferir um botão com o nome Abrir Wi-Fi.
 
+Se a transição de rádio bloquear, o firmware pode reiniciar e abrir a janela Wi-Fi de recuperação de dez minutos. Um reinício perde as estatísticas em RAM.
+
 ## Relatório
 
 A cada 24 horas desde o arranque, o C6 fecha o período e envia texto diretamente para ntfy. Faz uma leitura da tabela de vizinhos por minuto, agrupada por endereço IEEE. Mostra o endereço curto atual, minutos estimados como filho direto e como outro vizinho, períodos de observação, RSSI médio e LQI médio/mínimo. Um dispositivo pode permanecer na tabela durante o seu timeout. As interrupções de observação podem separar períodos.
 
 Os contadores MAC, quando fornecidos pelo SDK, incluem tráfego local e encaminhado. RX é o total de tramas recebidas, TX são pedidos de transmissão. A contagem de falhas refere-se a unicast. Não existe atribuição de mensagens encaminhadas a cada sensor neste relatório.
 
-O relatório é dividido em partes abaixo de 4 kB. Só uma resposta HTTP 2xx confirma uma parte. Se o Wi-Fi ou ntfy falhar, volta a Zigbee e tenta as partes pendentes uma hora depois. Continua a recolher dados durante o atraso. Uma resposta perdida após aceitação pelo servidor pode duplicar a parte. A numeração identifica-a. Os dados e o relatório pendente ficam em RAM e perdem-se com corte de energia, reinício ou instalação OTA. As credenciais Zigbee são persistentes.
+O relatório é dividido em partes abaixo de 4 kB. Só uma resposta HTTP 2xx confirma uma parte. Se o Wi-Fi ou ntfy falhar, volta a Zigbee e tenta as partes pendentes uma hora depois. Fecha cada período diário em RAM mesmo durante o atraso. Conserva até dois relatórios pendentes mais o período em curso. Se a fila estiver cheia, regista a omissão do novo período no log e no próximo relatório que conseguir guardar. Uma resposta perdida após aceitação pelo servidor pode duplicar a parte. A numeração identifica-a. Os dados e o relatório pendente ficam em RAM e perdem-se com corte de energia, reinício ou instalação OTA. As credenciais Zigbee são persistentes.

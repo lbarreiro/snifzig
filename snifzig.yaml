@@ -12,7 +12,13 @@ esphome:
     then:
       - lambda: |-
           if (${external_antenna}) id(rf_external).turn_on();
-          id(mesh).start();
+      - if:
+          condition:
+            lambda: return id(mesh).take_recovery_boot();
+          then:
+            - script.execute: {id: wifi_session, purpose: 2}
+          else:
+            - lambda: id(mesh).start();
 
 external_components:
   - source:
@@ -43,12 +49,14 @@ wifi:
   power_save_mode: none
   ap:
     ssid: Snifzig
+    password: !secret snifzig_ap_password
     ap_timeout: 30s
 
 captive_portal:
 logger:
 ota:
   - platform: esphome
+    password: !secret snifzig_ota_password
 
 http_request:
   timeout: 12s
@@ -58,6 +66,9 @@ globals:
   - id: wifi_mode
     type: int
     initial_value: '0'  # 0 router, 1 relatório, 2 manutenção
+  - id: maintenance_pending
+    type: bool
+    initial_value: 'false'
   - id: pairing_requested
     type: bool
     initial_value: 'false'
@@ -93,7 +104,7 @@ binary_sensor:
               condition:
                 lambda: return id(wifi_mode) == 0;
               then:
-                - script.execute: {id: wifi_session, purpose: 2}
+                - globals.set: {id: maintenance_pending, value: 'true'}
     on_multi_click:
       - timing:
           - ON for at least 5s
@@ -105,11 +116,14 @@ interval:
   - interval: 1s
     then:
       - lambda: |-
+          if (id(wifi_mode) == 0 && id(mesh).stopped() && id(station).is_disabled() && !id(station).is_ap_active())
+            id(mesh).start();
+          if (id(wifi_mode) == 0 && id(mesh).take_wifi_request()) id(maintenance_pending) = true;
           if (id(pairing_requested) && !id(boot_key).state && id(wifi_mode) == 0 && id(mesh).try_pair())
             id(pairing_requested) = false;
       - if:
           condition:
-            lambda: return !id(pairing_requested) && id(wifi_mode) == 0 && id(mesh).take_wifi_request();
+            lambda: return !id(pairing_requested) && id(wifi_mode) == 0 && id(maintenance_pending);
           then:
             - script.execute: {id: wifi_session, purpose: 2}
       - if:
@@ -146,16 +160,12 @@ script:
           condition:
             lambda: return id(mesh).stopped();
           then:
-            - if:
-                condition:
-                  lambda: return purpose == 1;
-                then:
-                  - lambda: id(mesh).freeze_report();
             - wifi.enable:
             - if:
                 condition:
                   lambda: return purpose == 2;
                 then:
+                  - globals.set: {id: maintenance_pending, value: 'false'}
                   - wait_until:
                       condition:
                         lambda: return id(pairing_requested);
@@ -187,7 +197,16 @@ script:
             - wait_until:
                 condition:
                   lambda: return id(station).is_disabled() && !id(station).is_ap_active();
-            - lambda: id(mesh).start();
+                timeout: 10s
+            - lambda: |-
+                if (id(station).is_disabled() && !id(station).is_ap_active()) id(mesh).start();
+                else id(mesh).reboot_for_recovery();
           else:
-            - logger.log: "Falha ao parar Zigbee. Wi-Fi continua desligado."
+            - logger.log: "A aguardar paragem tardia do Zigbee"
+            - wait_until:
+                condition:
+                  lambda: return id(mesh).stopped();
+                timeout: 10s
+            - lambda: |-
+                if (!id(mesh).stopped()) id(mesh).reboot_for_recovery();
       - lambda: id(wifi_mode) = 0;

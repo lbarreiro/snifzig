@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <deque>
 #include <map>
 #include <string>
 #include <vector>
@@ -13,16 +14,18 @@ class Router : public Component {
   void setup() override;
   void loop() override;
   void start();
+  bool take_recovery_boot();
+  void reboot_for_recovery();
   bool stop();
   bool stopped() const { return state_ == State::OFF; }
   bool joined() const { return joined_; }
   bool try_pair();
   bool take_wifi_request();
   bool report_due() const;
-  void freeze_report();
-  bool has_page() const { return page_ < pages_.size(); }
-  std::string page() const { return has_page() ? pages_[page_] : ""; }
-  void accepted() { if (has_page()) ++page_; }
+
+  bool has_page() const { return !reports_.empty(); }
+  const std::string &page() const { return reports_.front().front(); }
+  void accepted();
   void defer_retry();
   static bool signal(const ezb_app_signal_t *signal);
  private:
@@ -35,6 +38,7 @@ class Router : public Component {
   };
   static void task(void *arg);
   bool setup_network();
+  void freeze_report();
   void sample();
   void read_traffic();
   void append_line(const std::string &line);
@@ -44,8 +48,10 @@ class Router : public Component {
   uint32_t last_sample_ms_{}, opened_ms_{}, retry_ms_{}, retry_join_ms_{}, sequence_{}, missed_{};
   uint32_t report_no_{}, overflow_{};
   std::map<uint64_t, Peer> peers_;
-  std::vector<std::string> pages_;
-  size_t page_{};
+  std::deque<std::deque<std::string>> reports_;
+  uint32_t last_start_ms_{};
+  unsigned dropped_reports_{};
+  bool started_before_{};
   uint64_t rx_{}, tx_{}, failed_{};
   uint32_t last_rx_{}, last_tx_{}, last_failed_{};
   bool have_traffic_{};

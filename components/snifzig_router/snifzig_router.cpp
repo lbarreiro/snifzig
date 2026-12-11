@@ -1,5 +1,8 @@
 #include "snifzig_router.h"
 #include <cstdio>
+#include "esp_attr.h"
+#include "esp_system.h"
+#include "esphome/core/application.h"
 #include "ezbee/zha.h"
 #include "ezbee/zcl/cluster/basic_desc.h"
 #include "ezbee/zcl/cluster/identify_desc.h"
@@ -13,6 +16,19 @@ namespace esphome::snifzig_router {
 static constexpr uint32_t MINUTE = 60000, DAY = 1440 * MINUTE;
 static constexpr const char *TAG = "snifzig";
 static Router *router;
+static RTC_NOINIT_ATTR uint32_t recovery_marker;
+static constexpr uint32_t RECOVERY_MAGIC = 0x534E4946;
+
+bool Router::take_recovery_boot() {
+  const bool pending = esp_reset_reason() == ESP_RST_SW && recovery_marker == RECOVERY_MAGIC;
+  recovery_marker = 0;
+  return pending;
+}
+
+void Router::reboot_for_recovery() {
+  recovery_marker = RECOVERY_MAGIC;
+  App.safe_reboot();
+}
 static constexpr uint8_t WIFI_ENDPOINT = 2;
 
 void Router::setup() {
@@ -21,12 +37,16 @@ void Router::setup() {
 }
 
 void Router::start() {
-  if (state_ != State::OFF) return;
+  if (state_ != State::OFF || (started_before_ && uint32_t(millis() - last_start_ms_) < 5000)) return;
+  started_before_ = true;
+  last_start_ms_ = millis();
   state_ = State::STARTING;
   retry_mode_ = 0;
   last_rx_ = last_tx_ = last_failed_ = 0;
-  if (xTaskCreate(task, "zigbee_router", 6144, this, 5, nullptr) != pdPASS)
-    state_ = State::ERROR;
+  if (xTaskCreate(task, "zigbee_router", 6144, this, 5, nullptr) != pdPASS) {
+    ESP_LOGW(TAG, "Sem recursos para arrancar Zigbee. Nova tentativa em 5 s");
+    state_ = State::OFF;
+  }
 }
 
 bool Router::setup_network() {
@@ -67,7 +87,7 @@ void Router::task(void *arg) {
   cfg.platform_config.radio_config.radio_mode = ESP_ZIGBEE_RADIO_MODE_NATIVE;
   cfg.device_config.device_type = EZB_NWK_DEVICE_TYPE_ROUTER;
   cfg.device_config.zczr_config.max_children = 10;
-  bool clean = false;
+  bool clean = true;
   if (esp_zigbee_init(&cfg) == ESP_OK) {
     ezb_bdb_set_router_rejoin_required(true);
     ezb_aps_secur_enable_distributed_security(false);
@@ -75,9 +95,12 @@ void Router::task(void *arg) {
         self->setup_network() && esp_zigbee_start(false) == ESP_OK) {
       self->state_ = State::RUNNING;
       esp_zigbee_launch_mainloop();
-      clean = self->state_ == State::STOPPING;
+      if (self->state_ != State::STOPPING) ESP_LOGW(TAG, "Loop Zigbee terminou inesperadamente");
     }
-    clean = esp_zigbee_deinit() == ESP_OK && clean;
+    clean = esp_zigbee_deinit() == ESP_OK;
+  } else {
+    ESP_LOGW(TAG, "Falha ao iniciar Zigbee");
+    clean = false;
   }
   self->joined_ = false;
   self->state_ = clean ? State::OFF : State::ERROR;
@@ -88,14 +111,16 @@ void Router::task(void *arg) {
 bool Router::signal(const ezb_app_signal_t *event) {
   const auto type = ezb_app_signal_get_type(event);
   if (type == EZB_ZDO_SIGNAL_SKIP_STARTUP) {
-    ezb_bdb_start_top_level_commissioning(EZB_BDB_MODE_INITIALIZATION);
+    if (ezb_bdb_start_top_level_commissioning(EZB_BDB_MODE_INITIALIZATION) != EZB_ERR_NONE)
+      router->retry_mode_ = EZB_BDB_MODE_INITIALIZATION;
   } else if (type == EZB_BDB_SIGNAL_DEVICE_FIRST_START || type == EZB_BDB_SIGNAL_DEVICE_REBOOT ||
              type == EZB_BDB_SIGNAL_STEERING) {
     auto status = *static_cast<const ezb_bdb_comm_status_t *>(ezb_app_signal_get_params(event));
     if (status != EZB_BDB_STATUS_SUCCESS) {
       router->retry_mode_ = type == EZB_BDB_SIGNAL_STEERING ? EZB_BDB_MODE_NETWORK_STEERING : EZB_BDB_MODE_INITIALIZATION;
     } else if (type != EZB_BDB_SIGNAL_STEERING && ezb_bdb_is_factory_new()) {
-      ezb_bdb_start_top_level_commissioning(EZB_BDB_MODE_NETWORK_STEERING);
+      if (ezb_bdb_start_top_level_commissioning(EZB_BDB_MODE_NETWORK_STEERING) != EZB_ERR_NONE)
+        router->retry_mode_ = EZB_BDB_MODE_NETWORK_STEERING;
     } else {
       router->joined_ = true;
       router->retry_mode_ = 0;
@@ -179,11 +204,19 @@ void Router::sample() {
 
 void Router::loop() {
   const auto now = millis();
+  if (state_ == State::ERROR) {
+    ESP_LOGE(TAG, "Estado do rádio incerto. A reiniciar para recuperar");
+    reboot_for_recovery();
+    return;
+  }
   if (state_ == State::RUNNING && retry_mode_ && now - retry_join_ms_ >= 10000 &&
       esp_zigbee_lock_acquire(pdMS_TO_TICKS(20))) {
     retry_join_ms_ = now;
     auto mode = retry_mode_.exchange(0);
-    if (mode) ezb_bdb_start_top_level_commissioning(static_cast<ezb_bdb_comm_mode_mask_t>(mode));
+    if (mode && ezb_bdb_start_top_level_commissioning(static_cast<ezb_bdb_comm_mode_mask_t>(mode)) != EZB_ERR_NONE) {
+      retry_mode_ = mode;
+      ESP_LOGW(TAG, "Pedido Zigbee recusado. Nova tentativa em 10 s");
+    }
     esp_zigbee_lock_release();
   }
   if (now - last_sample_ms_ >= MINUTE) {
@@ -191,6 +224,7 @@ void Router::loop() {
     if (state_ == State::RUNNING) sample();
     else { ++sequence_; ++missed_; }
   }
+  if (uint32_t(now - opened_ms_) >= DAY) freeze_report();
 }
 
 bool Router::take_wifi_request() {
@@ -209,41 +243,55 @@ bool Router::take_wifi_request() {
 }
 
 bool Router::report_due() const {
-  if (has_page()) return uint32_t(millis() - retry_ms_) >= 60 * MINUTE;
-  return uint32_t(millis() - opened_ms_) >= DAY;
+  return has_page() && uint32_t(millis() - retry_ms_) >= 60 * MINUTE;
 }
 
 void Router::append_line(const std::string &line) {
-  if (pages_.empty() || pages_.back().size() + line.size() > 3500)
-    pages_.push_back("Snifzig #" + std::to_string(report_no_) + " / parte " + std::to_string(pages_.size()+1) + "\n");
-  pages_.back() += line;
+  auto &pages = reports_.back();
+  if (pages.empty() || pages.back().size() + line.size() > 3500)
+    pages.push_back("Snifzig #" + std::to_string(report_no_) + " / parte " + std::to_string(pages.size()+1) + "\n");
+  pages.back() += line;
 }
 
 void Router::freeze_report() {
-  if (has_page()) return;
-  pages_.clear();
-  page_ = 0;
   ++report_no_;
-  char line[256];
-  snprintf(line, sizeof(line), "Janela: %lu min | leituras: %lu | minutos sem leitura completa: %lu\n",
-           (unsigned long)((millis()-opened_ms_)/MINUTE), (unsigned long)sequence_, (unsigned long)missed_);
-  append_line(line);
-  if (have_traffic_) {
-    snprintf(line, sizeof(line), "Tramas MAC RX %llu | pedidos TX %llu | falhas TX unicast %llu (inclui tráfego próprio)\n",
-             (unsigned long long)rx_, (unsigned long long)tx_, (unsigned long long)failed_);
+  if (reports_.size() == 2) {
+    ++dropped_reports_;
+    ESP_LOGW(TAG, "Fila de dois relatórios cheia. Período diário omitido");
+  } else {
+    if (reports_.empty()) retry_ms_ = millis() - 60 * MINUTE;
+    reports_.emplace_back();
+    char line[256];
+    snprintf(line, sizeof(line), "Janela: %lu min | leituras: %lu | minutos sem leitura completa: %lu\n",
+             (unsigned long)((millis()-opened_ms_)/MINUTE), (unsigned long)sequence_, (unsigned long)missed_);
     append_line(line);
-  } else append_line("Contadores MAC indisponíveis nesta janela.\n");
-  for (const auto &[ieee, p] : peers_) {
-    snprintf(line, sizeof(line), "%016llX (%04X) | filho ~%lu min | outro vizinho ~%lu min | períodos %lu | primeiro/último min %lu/%lu | LQI méd/mín %lu/%u | RSSI méd %ld dBm\n",
-      (unsigned long long)ieee, p.address, (unsigned long)p.child_samples, (unsigned long)p.other_samples,
-      (unsigned long)p.episodes, (unsigned long)p.first_sample, (unsigned long)p.last_sample, (unsigned long)(p.lqi_sum/p.signal_samples), p.min_lqi, (long)(p.rssi_sum/(int32_t)p.signal_samples));
-    append_line(line);
+    if (have_traffic_) {
+      snprintf(line, sizeof(line), "Tramas MAC RX %llu | pedidos TX %llu | falhas TX unicast %llu (inclui tráfego próprio)\n",
+               (unsigned long long)rx_, (unsigned long long)tx_, (unsigned long long)failed_);
+      append_line(line);
+    } else append_line("Contadores MAC indisponíveis nesta janela.\n");
+    for (const auto &[ieee, p] : peers_) {
+      snprintf(line, sizeof(line), "%016llX (%04X) | filho ~%lu min | outro vizinho ~%lu min | períodos %lu | primeiro/último min %lu/%lu | LQI méd/mín %lu/%u | RSSI méd %ld dBm\n",
+        (unsigned long long)ieee, p.address, (unsigned long)p.child_samples, (unsigned long)p.other_samples,
+        (unsigned long)p.episodes, (unsigned long)p.first_sample, (unsigned long)p.last_sample, (unsigned long)(p.lqi_sum/p.signal_samples), p.min_lqi, (long)(p.rssi_sum/(int32_t)p.signal_samples));
+      append_line(line);
+    }
+    if (overflow_) append_line("Limite de 96 dispositivos atingido; há observações omitidas.\n");
+    if (dropped_reports_) {
+      append_line("Períodos anteriores omitidos por falta de espaço: " + std::to_string(dropped_reports_) + "\n");
+      dropped_reports_ = 0;
+    }
   }
-  if (overflow_) append_line("Limite de 96 dispositivos atingido; há observações omitidas.\n");
   peers_.clear();
   rx_ = tx_ = failed_ = missed_ = sequence_ = overflow_ = 0;
   have_traffic_ = false;
   opened_ms_ = millis();
+}
+
+void Router::accepted() {
+  if (reports_.empty()) return;
+  reports_.front().pop_front();
+  if (reports_.front().empty()) reports_.pop_front();
 }
 
 void Router::defer_retry() { retry_ms_ = millis(); }
