@@ -139,8 +139,14 @@ interval:
     then:
       - lambda: |-
           const uint32_t t = millis() % 2000;
-          const bool on = id(wifi_mode) == 0 &&
-              (id(mesh).pairing() ? t % 400 < 100 : id(mesh).joined() && t < 100);
+          bool on;
+          if (id(wifi_mode) == 0) {
+            on = id(mesh).joined() ? (t % 1000 < 100) : (t % 400 < 100);
+          } else if (!id(station).is_connected()) {
+            on = t < 100 || (t >= 200 && t < 300) || (t >= 400 && t < 500);
+          } else {
+            on = id(wifi_mode) == 2;
+          }
           if (on) id(board_led).turn_on(); else id(board_led).turn_off();
 
 script:
