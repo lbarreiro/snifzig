@@ -18,7 +18,7 @@ No secrets.yaml mantém snifzig_wifi_ssid e snifzig_wifi_password. Define snifzi
 
 ## LED e botão
 
-- Um pulso a cada dois segundos em Zigbee associado. Pisca rapidamente durante a tentativa de adesão. Apagado nos restantes estados.
+- Em modo Zigbee, um pulso por segundo quando associado e um pulso a cada 400 ms enquanto estiver sem rede. Em modo Wi-Fi, três pulsos a cada dois segundos enquanto aguarda ligação e luz fixa durante a manutenção OTA com ligação.
 - BOOT curto e soltar abre Wi-Fi/OTA por dez minutos. Se a ligação falhar durante 30 segundos, liga-te à rede aberta Snifzig. No portal, seleciona uma rede detetada ou introduz um SSID oculto e indica a palavra-passe dessa rede, se aplicável. A OTA está disponível sem palavra-passe durante a janela Wi-Fi.
 - Mantém BOOT durante seis segundos e solta. O pedido também fecha a janela de manutenção Wi-Fi. Abre primeiro a entrada no coordenador. O reset da associação reinicia o dispositivo.
 - Durante envio por Wi-Fi o LED apaga-se quando há ligação. O router fica temporariamente indisponível durante o envio e a manutenção. A stack Zigbee para antes de ativar o Wi-Fi e só é reiniciada depois de o Wi-Fi desligar. Nenhuma destas pausas ordena a saída da rede.
