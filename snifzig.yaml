@@ -102,7 +102,13 @@ binary_sensor:
               condition:
                 lambda: return id(wifi_mode) == 0;
               then:
-                - globals.set: {id: maintenance_pending, value: 'true'}
+                - lambda: |-
+                    id(pairing_requested) = false;
+                    if (!id(mesh).joined()) {
+                      id(mesh).reboot_for_recovery();
+                    } else {
+                      id(maintenance_pending) = true;
+                    }
     on_multi_click:
       - timing:
           - ON for at least 5s

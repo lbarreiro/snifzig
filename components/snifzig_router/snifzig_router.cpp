@@ -68,9 +68,9 @@ bool Router::setup_network() {
   ezb_zha_mains_power_outlet_config_t wifi_config = EZB_ZHA_MAINS_POWER_OUTLET_CONFIG();
   auto wifi_ep = ezb_zha_create_mains_power_outlet(WIFI_ENDPOINT, &wifi_config);
   if (!wifi_ep) return false;
-  return ezb_zcl_basic_cluster_desc_add_attr(cluster, EZB_ZCL_ATTR_BASIC_MODEL_IDENTIFIER_ID, model) == EZB_ERR_NONE &&
-         ezb_zcl_basic_cluster_desc_add_attr(cluster, EZB_ZCL_ATTR_BASIC_MANUFACTURER_NAME_ID, maker) == EZB_ERR_NONE &&
-         ezb_af_endpoint_add_cluster_desc(ep, cluster) == EZB_ERR_NONE &&
+  ezb_zcl_basic_cluster_desc_add_attr(cluster, EZB_ZCL_ATTR_BASIC_MODEL_IDENTIFIER_ID, model);
+  ezb_zcl_basic_cluster_desc_add_attr(cluster, EZB_ZCL_ATTR_BASIC_MANUFACTURER_NAME_ID, maker);
+  return ezb_af_endpoint_add_cluster_desc(ep, cluster) == EZB_ERR_NONE &&
          ezb_af_endpoint_add_cluster_desc(ep, ident) == EZB_ERR_NONE &&
          ezb_af_device_add_endpoint_desc(device, ep) == EZB_ERR_NONE &&
          ezb_af_device_add_endpoint_desc(device, wifi_ep) == EZB_ERR_NONE &&
