@@ -1,20 +1,24 @@
-# Snifzig
-
-Router e analisador Zigbee para o Seeed Studio XIAO ESP32-C6 (ESPHome com ESP-IDF). O firmware arranca em Zigbee, procura a rede nos canais Zigbee e reutiliza a associação guardada. No primeiro emparelhamento abre a entrada de dispositivos no Zigbee2MQTT.
-
 ## Instalação
 
-Configuração local para testar a branch:
+O YAML que fica no ESPHome é apenas a configuração local. Toda a lógica do firmware ESPHome está em `esphome/snifzig.yaml` neste repositório e é carregada automaticamente como pacote remoto.
+
+O ficheiro local `snifzig.yaml` contém apenas as opções específicas da instalação:
+
+- `snifzig_branch`: branch do GitHub a utilizar. Se o nome da branch mudar, atualiza esta linha.
+- `external_antenna`: `false` para antena interna ou `true` para antena externa.
+- `ntfy_publish_url` e `ntfy_authorization`: destino e autorização do ntfy.
+- `snifzig_wifi_ssid` e `snifzig_wifi_password`: credenciais obtidas localmente através de `!secret`.
+
+O pacote remoto e o componente C++ usam `refresh: 0s`: o ESPHome consulta o GitHub em cada validação/compilação, em vez de depender do intervalo de cache. Isto é adequado para desenvolvimento ativo, mas pode provocar consultas frequentes se o Dashboard estiver continuamente a validar a configuração.
+
+No `secrets.yaml`, define:
 
 ```yaml
-substitutions:
-  ntfy_publish_url: !secret snifzig_ntfy_url
-  external_antenna: "false"
-packages:
-  snifzig: github://lbarreiro/snifzig/snifzig.yaml@feature/router-diario
+wifi_ssid: "NOME_DA_REDE_2.4_GHZ"
+wifi_password: "PALAVRA_PASSE"
 ```
 
-No secrets.yaml mantém snifzig_wifi_ssid e snifzig_wifi_password. Define snifzig_ntfy_url com o URL completo do tópico. Se necessário, define também a substituição ntfy_authorization. A opção external_antenna é false para a antena interna e true para uma antena externa ligada. Para a primeira passagem do sniffer ao router usa USB para instalar também a tabela de partições. Para OTA posteriores toca brevemente em BOOT.
+Para a primeira passagem do sniffer ao router usa USB para instalar também a tabela de partições. Para OTA posteriores toca brevemente em BOOT.
 
 ## LED e botão
 
