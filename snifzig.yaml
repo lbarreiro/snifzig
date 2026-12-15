@@ -2,6 +2,9 @@
 # Quando a branch mudar de nome, altera apenas snifzig_branch.
 substitutions:
   snifzig_branch: "feature/router-diario"
+
+  # OPÇÕES CONFIGURÁVEIS
+  # Antena externa: "true" = sim | "false" = não (antena interna)
   external_antenna: "true"
   ntfy_publish_url: "https://ntfy.lbarreiro.net/snifzig"
   ntfy_authorization: ""
