@@ -33,8 +33,8 @@ external_components:
       ref: ${snifzig_branch}
       path: components
     components: [snifzig_router]
-    # Verifica atualizações do componente em cada validação/compilação.
-    refresh: 0s
+    # Verifica atualizações do componente, no máximo, a cada 30 minutos.
+    refresh: 30min
 
 esp32:
   board: seeed_xiao_esp32c6
