@@ -29,10 +29,27 @@ Instala o firmware. O Snifzig anuncia o cluster Zigbee On/Off no endpoint 2 com 
 
 Se a transição de rádio bloquear, o firmware pode reiniciar e abrir a janela Wi-Fi de recuperação de dez minutos. Um reinício perde as estatísticas em RAM.
 
-## Relatório
+## Relatório diário
 
-A cada 24 horas desde o arranque, o C6 fecha o período e envia texto diretamente para ntfy. Faz uma leitura da tabela de vizinhos por minuto, agrupada por endereço IEEE. Mostra o endereço curto atual, minutos estimados como filho direto e como outro vizinho, períodos de observação, RSSI médio e LQI médio/mínimo. Um dispositivo pode permanecer na tabela durante o seu timeout. As interrupções de observação podem separar períodos.
+O relatório é fechado **todos os dias às 12:00, hora local de Portugal continental**. O relógio é sincronizado por NTP numa breve janela Wi-Fi depois de o router entrar na rede Zigbee. A sincronização inicial pausa Zigbee por alguns segundos; o Wi-Fi é desligado logo após a hora ficar válida. Se não houver Wi-Fi, não abre o portal cativo durante esta tentativa e volta a tentar sincronizar mais tarde. A janela de relatório também não abre o portal cativo automaticamente.
 
-Os contadores MAC, quando fornecidos pelo SDK, incluem tráfego local e encaminhado. RX é o total de tramas recebidas, TX são pedidos de transmissão. A contagem de falhas refere-se a unicast. Não existe atribuição de mensagens encaminhadas a cada sensor neste relatório.
+O primeiro relatório cobre o período desde o arranque até às 12:00 seguintes. Depois, cada janela vai das 12:00 às 12:00. Se o Wi-Fi ou ntfy falhar ao meio-dia, o relatório fica pendente e o envio é tentado novamente de hora a hora. O router regressa a Zigbee depois de cada tentativa.
 
-O relatório é dividido em partes abaixo de 4 kB. Só uma resposta HTTP 2xx confirma uma parte. Se o Wi-Fi ou ntfy falhar, volta a Zigbee e tenta as partes pendentes uma hora depois. Fecha cada período diário em RAM mesmo durante o atraso. Conserva até dois relatórios pendentes mais o período em curso. Se a fila estiver cheia, regista a omissão do novo período no log e no próximo relatório que conseguir guardar. Uma resposta perdida após aceitação pelo servidor pode duplicar a parte. A numeração identifica-a. Os dados e o relatório pendente ficam em RAM e perdem-se com corte de energia, reinício ou instalação OTA. As credenciais Zigbee são persistentes.
+### Conteúdo
+
+- **Resumo:** início/fim da janela, minutos observados, leituras completas e falhadas.
+- **Encaminhamento real:** total de tramas unicast encaminhadas pelo Snifzig, usando o contador de diagnóstico NWK do ESP Zigbee SDK.
+- **Tráfego:** APS unicast recebidas, enviadas com sucesso, retries e falhas; MAC RX, pedidos TX e falhas TX.
+- **Estabilidade:** equipamentos que entraram/reentraram através do Snifzig, filhos removidos, vizinhos adicionados/removidos/obsoletos e descobertas de rota.
+- **Filhos diretos:** minutos observados como filho, percentagem da janela, períodos, LQI médio/mínimo/máximo e RSSI médio.
+- **Routers e vizinhos:** tipo de dispositivo, relação observada, LQI e RSSI.
+- **Rotas conhecidas:** destino, próximo salto, estado e número de leituras em que a rota esteve ativa.
+- **Erros do stack:** falhas de segurança, alocação de buffers e validação, quando existirem.
+
+Os contadores de encaminhamento são agregados. O SDK fornece o total de unicast encaminhados, mas não atribui cada trama encaminhada ou falha a um endereço de destino. As rotas listadas são entradas da tabela local do Snifzig; não representam contagens de mensagens por rota.
+
+O relatório exclui amostras LQI zero e RSSI fora do intervalo plausível de -100 a 0 dBm, em vez de as misturar nas médias. Os equipamentos são identificados pelo endereço curto e IEEE; o Snifzig não conhece os nomes amigáveis configurados no Zigbee2MQTT.
+
+As mensagens são divididas em partes abaixo de 3,2 kB. Só uma resposta HTTP 2xx confirma uma parte. Conserva até dois relatórios pendentes mais o período em curso. Se a fila estiver cheia, regista a omissão do novo período no log e no próximo relatório que conseguir guardar. Uma resposta perdida após aceitação pelo servidor pode duplicar a parte; a numeração permite identificá-la.
+
+**Os dados, contadores e relatórios pendentes ficam em RAM.** Corte de energia, reinício ou instalação OTA perdem o período em curso e a fila pendente. As credenciais Zigbee são persistentes.
