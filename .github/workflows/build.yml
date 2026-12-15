@@ -10,24 +10,29 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Compile checked-out firmware
+      - name: Compile remote package configuration
         shell: bash
         run: |
           cp secrets.yaml.example secrets.yaml
-          for version in current legacy; do
-            if [[ "$version" == legacy ]]; then
-              # This deployed YAML calls mesh.pair() and mesh.freeze_report().
-              git show 0a1ba27ab6c0c9e156b849fb9a896d6eb09bc62b:snifzig.yaml > source.yaml
-            else
-              cp snifzig.yaml source.yaml
-            fi
-            python3 - <<'PY'
+          # Compila o YAML local, que descarrega o pacote e o componente
+          # diretamente da branch configurada. refresh: 0s força a consulta.
+          esphome config snifzig.yaml
+          esphome compile snifzig.yaml
+
+      - name: Compile legacy configuration for compatibility
+        shell: bash
+        run: |
+          git show 0a1ba27ab6c0c9e156b849fb9a896d6eb09bc62b:snifzig.yaml > source.yaml
+          python3 - <<'PY'
           from pathlib import Path
           config = Path("source.yaml").read_text()
           start = config.index("  - source:", config.index("external_components:"))
           end = config.index("esp32:", start)
-          Path("ci.yaml").write_text(config[:start] + "  - source: components\n    components: [snifzig_router]\n\n" + config[end:])
+          Path("ci.yaml").write_text(
+              config[:start]
+              + "  - source: components\n    components: [snifzig_router]\n\n"
+              + config[end:]
+          )
           PY
-            esphome config ci.yaml
-            esphome compile ci.yaml
-          done
+          esphome config ci.yaml
+          esphome compile ci.yaml
