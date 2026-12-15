@@ -1,0 +1,360 @@
+# Valores predefinidos. O YAML local pode substituir qualquer um deles.
+substitutions:
+  ntfy_publish_url: "https://ntfy.example.org/YOUR_TOPIC"
+  ntfy_authorization: ""
+  external_antenna: "false"
+  snifzig_wifi_ssid: "YOUR_WIFI_SSID"
+  snifzig_wifi_password: "YOUR_WIFI_PASSWORD"
+  snifzig_branch: "feature/router-diario"
+
+esphome:
+  name: snifzig
+  friendly_name: Snifzig
+  min_version: 2026.11.1
+  on_boot:
+    priority: -100
+    then:
+      - lambda: |-
+          if (${external_antenna}) id(rf_external).turn_on();
+      - if:
+          condition:
+            lambda: return id(mesh).take_recovery_boot();
+          then:
+            - script.execute:
+                id: wifi_session
+                purpose: 2
+          else:
+            - lambda: id(mesh).start();
+
+external_components:
+  - source:
+      type: git
+      url: https://github.com/lbarreiro/snifzig
+      ref: ${snifzig_branch}
+      path: components
+    components: [snifzig_router]
+    # Verifica atualizações do componente em cada validação/compilação.
+    refresh: 0s
+
+esp32:
+  board: seeed_xiao_esp32c6
+  framework:
+    type: esp-idf
+    sdkconfig_options:
+      CONFIG_ZB_ENABLED: "y"
+      CONFIG_ZB_ZCZR: "y"
+
+snifzig_router:
+  id: mesh
+
+wifi:
+  id: station
+  enable_on_boot: false
+  ssid: "${snifzig_wifi_ssid}"
+  password: "${snifzig_wifi_password}"
+  reboot_timeout: 0s
+  power_save_mode: none
+  ap:
+    ssid: "Snifzig"
+    ap_timeout: 30s
+
+captive_portal:
+
+logger:
+  level: INFO
+
+ota:
+  - platform: esphome
+
+http_request:
+  timeout: 12s
+  verify_ssl: true
+
+time:
+  - platform: sntp
+    id: snifzig_clock
+    timezone: Europe/Lisbon
+    servers:
+      - 0.pt.pool.ntp.org
+      - 1.pt.pool.ntp.org
+      - pool.ntp.org
+    on_time_sync:
+      then:
+        - logger.log: "Relógio sincronizado por NTP."
+    on_time:
+      - seconds: 0
+        minutes: 0
+        hours: 12
+        then:
+          - globals.set:
+              id: daily_report_pending
+              value: "true"
+
+globals:
+  # 0 = Zigbee, 1 = relatório, 2 = manutenção OTA, 3 = sincronização horária
+  - id: wifi_mode
+    type: int
+    initial_value: "0"
+
+  - id: maintenance_pending
+    type: bool
+    initial_value: "false"
+
+  - id: pairing_requested
+    type: bool
+    initial_value: "false"
+
+  - id: sent
+    type: bool
+    initial_value: "false"
+
+  - id: daily_report_pending
+    type: bool
+    initial_value: "false"
+
+  - id: last_clock_sync_ms
+    type: uint32_t
+    initial_value: "0"
+
+output:
+  - platform: gpio
+    id: board_led
+    pin:
+      number: GPIO15
+      inverted: true
+      ignore_strapping_warning: true
+
+switch:
+  - platform: gpio
+    id: rf_enable
+    pin:
+      number: GPIO3
+      inverted: true
+    restore_mode: ALWAYS_ON
+
+  - platform: gpio
+    id: rf_external
+    pin: GPIO14
+    restore_mode: ALWAYS_OFF
+
+binary_sensor:
+  - platform: gpio
+    id: boot_key
+    pin:
+      number: GPIO9
+      inverted: true
+      mode: INPUT_PULLUP
+      ignore_strapping_warning: true
+    filters:
+      - delayed_on: 30ms
+      - delayed_off: 30ms
+    on_click:
+      - min_length: 40ms
+        max_length: 4999ms
+        then:
+          - if:
+              condition:
+                lambda: return id(wifi_mode) == 0;
+              then:
+                - lambda: |-
+                    id(pairing_requested) = false;
+                    if (!id(mesh).joined()) {
+                      id(mesh).reboot_for_recovery();
+                    } else {
+                      id(maintenance_pending) = true;
+                    }
+    on_multi_click:
+      - timing:
+          - ON for at least 5s
+        then:
+          - globals.set:
+              id: pairing_requested
+              value: "true"
+          - logger.log: "BOOT longo reconhecido. Solta para emparelhar."
+
+interval:
+  - interval: 1s
+    then:
+      - lambda: |-
+          if (id(wifi_mode) == 0 && id(mesh).stopped() &&
+              id(station).is_disabled() && !id(station).is_ap_active()) {
+            id(mesh).start();
+          }
+          if (id(wifi_mode) == 0 && id(mesh).take_wifi_request()) {
+            id(maintenance_pending) = true;
+          }
+          if (id(pairing_requested) && !id(boot_key).state &&
+              id(wifi_mode) == 0 && id(mesh).try_pair()) {
+            id(pairing_requested) = false;
+          }
+
+      # A primeira sincronização NTP só interrompe Zigbee depois de o router
+      # estar associado. Se falhar, volta a tentar de seis em seis horas.
+      - if:
+          condition:
+            lambda: |-
+              return id(wifi_mode) == 0 && id(mesh).joined() &&
+                     !id(snifzig_clock).now().is_valid() &&
+                     millis() > 60000UL &&
+                     (id(last_clock_sync_ms) == 0 ||
+                      uint32_t(millis() - id(last_clock_sync_ms)) >= 21600000UL);
+          then:
+            - lambda: id(last_clock_sync_ms) = millis();
+            - script.execute:
+                id: wifi_session
+                purpose: 3
+
+      - if:
+          condition:
+            lambda: return id(daily_report_pending) && id(wifi_mode) == 0;
+          then:
+            - lambda: |-
+                id(mesh).freeze_report();
+                id(daily_report_pending) = false;
+            - script.execute:
+                id: wifi_session
+                purpose: 1
+
+      - if:
+          condition:
+            lambda: return id(maintenance_pending) && id(wifi_mode) == 0 && !id(pairing_requested);
+          then:
+            - script.execute:
+                id: wifi_session
+                purpose: 2
+
+      # Reenvio de relatórios pendentes: primeira tentativa ao meio-dia,
+      # novas tentativas de hora a hora se o Wi-Fi/ntfy falhar.
+      - if:
+          condition:
+            lambda: return !id(daily_report_pending) && id(wifi_mode) == 0 && id(mesh).report_due();
+          then:
+            - script.execute:
+                id: wifi_session
+                purpose: 1
+
+  - interval: 100ms
+    then:
+      - lambda: |-
+          const uint32_t t = millis() % 2000;
+          bool on;
+          if (id(wifi_mode) == 0) {
+            on = id(mesh).joined() ? (t % 1000 < 100) : (t % 400 < 100);
+          } else if (!id(station).is_connected()) {
+            on = t < 100 || (t >= 200 && t < 300) || (t >= 400 && t < 500);
+          } else {
+            on = id(wifi_mode) == 2;
+          }
+          if (on) id(board_led).turn_on(); else id(board_led).turn_off();
+
+script:
+  - id: wifi_session
+    mode: single
+    parameters:
+      purpose: int
+    then:
+      - lambda: id(wifi_mode) = purpose;
+
+      - wait_until:
+          condition:
+            lambda: return id(mesh).stop();
+          timeout: 10s
+
+      - wait_until:
+          condition:
+            lambda: return id(mesh).stopped();
+          timeout: 10s
+
+      - if:
+          condition:
+            lambda: return id(mesh).stopped();
+          then:
+            - wifi.enable:
+
+            - if:
+                condition:
+                  lambda: return purpose == 2;
+                then:
+                  - globals.set:
+                      id: maintenance_pending
+                      value: "false"
+                  - wait_until:
+                      condition:
+                        lambda: return id(pairing_requested);
+                      timeout: 10min
+
+                else:
+                  - if:
+                      condition:
+                        lambda: return purpose == 3;
+                      then:
+                        # Sincronização inicial: nunca espera o suficiente para
+                        # abrir o portal cativo automaticamente.
+                        - wait_until:
+                            condition: wifi.connected
+                            timeout: 20s
+                        - if:
+                            condition: wifi.connected
+                            then:
+                              - wait_until:
+                                  condition:
+                                    lambda: return id(snifzig_clock).now().is_valid();
+                                  timeout: 8s
+                      else:
+                        # Relatório: 25 s, abaixo do timeout do portal cativo.
+                        - wait_until:
+                            condition: wifi.connected
+                            timeout: 25s
+                        - if:
+                            condition: wifi.connected
+                            then:
+                              - lambda: id(sent) = true;
+                              - while:
+                                  condition:
+                                    lambda: |-
+                                      return id(station).is_connected() &&
+                                             id(mesh).has_page() && id(sent);
+                                  then:
+                                    - lambda: id(sent) = false;
+                                    - http_request.post:
+                                        url: "${ntfy_publish_url}"
+                                        request_headers:
+                                          Content-Type: "text/plain; charset=utf-8"
+                                          Authorization: "${ntfy_authorization}"
+                                        body: !lambda return id(mesh).page();
+                                        on_response:
+                                          then:
+                                            - lambda: |-
+                                                id(sent) = response->status_code >= 200 &&
+                                                           response->status_code < 300;
+                                                if (id(sent)) id(mesh).accepted();
+                                    - delay: 10ms
+                            else:
+                              - lambda: id(mesh).defer_retry();
+
+                        - if:
+                            condition:
+                              lambda: return id(mesh).has_page();
+                            then:
+                              - lambda: id(mesh).defer_retry();
+
+            - wifi.disable:
+
+            - wait_until:
+                condition:
+                  lambda: |-
+                    return id(station).is_disabled() &&
+                           !id(station).is_ap_active();
+                timeout: 10s
+
+            - lambda: |-
+                if (id(station).is_disabled() && !id(station).is_ap_active()) {
+                  id(mesh).start();
+                } else {
+                  id(mesh).reboot_for_recovery();
+                }
+
+          else:
+            - logger.log: "Falha ao parar Zigbee. Wi-Fi continua desligado."
+
+      - lambda: id(wifi_mode) = 0;
