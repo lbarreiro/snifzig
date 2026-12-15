@@ -14,5 +14,5 @@ packages:
     files:
       - esphome/snifzig.yaml
     ref: ${snifzig_branch}
-    # Consulta o GitHub em todas as compilações/validações.
-    refresh: 0s
+    # Consulta o GitHub no máximo a cada 30 minutos.
+    refresh: 30min
