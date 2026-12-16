@@ -378,7 +378,7 @@ bool Router::report_due() const {
 }
 
 void Router::append_line(const std::string &line) {
-  auto &pages = reports_.back();
+  auto &pages = reports_.back().pages;
   if (pages.empty() || pages.back().size() + line.size() > MAX_REPORT_PAGE) {
     pages.push_back("SNIFZIG | RELATÓRIO DIÁRIO #" + std::to_string(report_no_) +
                     "\nParte " + std::to_string(pages.size() + 1) + "\n\n");
@@ -386,7 +386,7 @@ void Router::append_line(const std::string &line) {
   pages.back() += line;
 }
 
-void Router::freeze_report() {
+void Router::freeze_report(int date) {
   // Take one final counter snapshot immediately before closing the period.
   if (state_ == State::RUNNING && esp_zigbee_lock_acquire(pdMS_TO_TICKS(50))) {
     read_traffic();
@@ -406,6 +406,7 @@ void Router::freeze_report() {
   } else {
     if (reports_.empty()) retry_ms_ = millis();
     reports_.emplace_back();
+    reports_.back().date = date;
 
     char line[512];
     const time_t end_epoch = time(nullptr);
@@ -617,10 +618,14 @@ void Router::freeze_report() {
   opened_ms_ = millis();
 }
 
-void Router::accepted() {
-  if (reports_.empty()) return;
-  reports_.front().pop_front();
-  if (reports_.front().empty()) reports_.pop_front();
+int Router::accepted() {
+  if (reports_.empty()) return 0;
+  auto &report = reports_.front();
+  report.pages.pop_front();
+  if (!report.pages.empty()) return 0;
+  const int date = report.date;
+  reports_.pop_front();
+  return date;
 }
 
 void Router::defer_retry() {

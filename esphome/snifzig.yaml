@@ -81,14 +81,9 @@ time:
     on_time_sync:
       then:
         - logger.log: "Relógio sincronizado por NTP."
-    on_time:
-      - seconds: 0
-        minutes: 0
-        hours: 12
-        then:
-          - globals.set:
-              id: daily_report_pending
-              value: "true"
+
+preferences:
+  flash_write_interval: 0s
 
 globals:
   # 0 = Zigbee, 1 = relatório, 2 = manutenção OTA, 3 = sincronização horária
@@ -108,9 +103,14 @@ globals:
     type: bool
     initial_value: "false"
 
-  - id: daily_report_pending
-    type: bool
-    initial_value: "false"
+  - id: last_report_scheduled
+    type: int
+    initial_value: "0"
+
+  - id: last_report_delivered
+    type: int
+    restore_value: true
+    initial_value: "0"
 
   - id: last_clock_sync_ms
     type: uint32_t
@@ -206,11 +206,16 @@ interval:
 
       - if:
           condition:
-            lambda: return id(daily_report_pending) && id(wifi_mode) == 0;
+            lambda: |-
+              const auto now = id(snifzig_clock).now();
+              if (id(wifi_mode) != 0 || !now.is_valid() || now.hour < 12) return false;
+              const int today = now.year * 10000 + now.month * 100 + now.day_of_month;
+              if (today <= id(last_report_scheduled) || today <= id(last_report_delivered)) return false;
+              id(last_report_scheduled) = today;
+              return true;
           then:
             - lambda: |-
-                id(mesh).freeze_report();
-                id(daily_report_pending) = false;
+                id(mesh).freeze_report(id(last_report_scheduled));
             - script.execute:
                 id: wifi_session
                 purpose: 1
@@ -227,7 +232,7 @@ interval:
       # novas tentativas de hora a hora se o Wi-Fi/ntfy falhar.
       - if:
           condition:
-            lambda: return !id(daily_report_pending) && id(wifi_mode) == 0 && id(mesh).report_due();
+            lambda: return id(wifi_mode) == 0 && id(mesh).report_due();
           then:
             - script.execute:
                 id: wifi_session
@@ -327,7 +332,13 @@ script:
                                             - lambda: |-
                                                 id(sent) = response->status_code >= 200 &&
                                                            response->status_code < 300;
-                                                if (id(sent)) id(mesh).accepted();
+                                                if (id(sent)) {
+                                                  const int date = id(mesh).accepted();
+                                                  if (date > id(last_report_delivered)) {
+                                                    id(last_report_delivered) = date;
+                                                    ESP_LOGI("snifzig", "ntfy confirmou o relatório de %d", date);
+                                                  }
+                                                }
                                     - delay: 10ms
                             else:
                               - lambda: id(mesh).defer_retry();

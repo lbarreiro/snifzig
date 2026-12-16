@@ -22,13 +22,13 @@ class Router : public Component {
   void pair() { pairing_pending_ = true; }
   bool pairing() const { return state_ == State::RUNNING && steering_; }
   bool try_pair();
-  void freeze_report();
+  void freeze_report(int date = 0);
   bool take_wifi_request();
   bool report_due() const;
 
   bool has_page() const { return !reports_.empty(); }
-  const std::string &page() const { return reports_.front().front(); }
-  void accepted();
+  const std::string &page() const { return reports_.front().pages.front(); }
+  int accepted();
   void defer_retry();
   static bool signal(const ezb_app_signal_t *signal);
 
@@ -93,7 +93,11 @@ class Router : public Component {
   uint32_t report_no_{}, overflow_{}, route_overflow_{};
   std::map<uint64_t, Peer> peers_;
   std::map<uint32_t, Route> routes_;
-  std::deque<std::deque<std::string>> reports_;
+  struct Report {
+    int date{};
+    std::deque<std::string> pages;
+  };
+  std::deque<Report> reports_;
 
   uint32_t last_start_ms_{};
   unsigned dropped_reports_{};
