@@ -77,7 +77,7 @@ bool Router::close_today(const ESPTime &now, int &scheduled, int delivered) {
 
 static uint32_t device_zcl_time() {
   constexpr time_t zigbee_epoch = 946684800;
-  const time_t now = time(nullptr);
+  const time_t now = std::time(nullptr);
   return now < zigbee_epoch ? UINT32_MAX : static_cast<uint32_t>(now - zigbee_epoch);
 }
 
@@ -436,7 +436,7 @@ void Router::freeze_report(int date) {
     reports_.back().date = date;
 
     char line[512];
-    const time_t end_epoch = time(nullptr);
+    const time_t end_epoch = std::time(nullptr);
     if (end_epoch >= 1577836800) {
       const time_t start_epoch = end_epoch - static_cast<time_t>(elapsed_ms / 1000U);
       struct tm start_tm{}, end_tm{};
