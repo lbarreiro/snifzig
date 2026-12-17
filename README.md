@@ -31,11 +31,13 @@ Para a primeira passagem do sniffer ao router usa USB para instalar também a ta
 
 Instala o firmware. O Snifzig anuncia o cluster Zigbee On/Off no endpoint 2 com o perfil de tomada da Espressif. O C6 funciona como router Zigbee. Com a descoberta Home Assistant ativa, o Zigbee2MQTT pode expor um interruptor através da definição automática. Se já estava emparelhado, repete a entrevista para atualizar os clusters. Ligar o interruptor abre a mesma janela de manutenção de dez minutos do BOOT curto. O conversor externo snifzig.mjs é opcional para quem preferir um botão com o nome Abrir Wi-Fi.
 
+Para ver **Hora do Snifzig** em Zigbee2MQTT, instala ou atualiza o conversor externo `zigbee2mqtt/snifzig.mjs` e repete a entrevista para descobrir o cluster Time no endpoint 1. O conversor lê a hora do C6 por Zigbee na configuração, de hora a hora e ao atualizar manualmente o campo.
+
 Se a transição de rádio bloquear, o firmware pode reiniciar e abrir a janela Wi-Fi de recuperação de dez minutos. Um reinício perde as estatísticas em RAM.
 
 ## Relatório diário
 
-O relatório é fechado **todos os dias às 12:00, hora local de Portugal continental**. O relógio é sincronizado por NTP numa breve janela Wi-Fi depois de o router entrar na rede Zigbee. A sincronização inicial pausa Zigbee por alguns segundos; o Wi-Fi é desligado logo após a hora ficar válida. Se não houver Wi-Fi, não abre o portal cativo durante esta tentativa e volta a tentar sincronizar mais tarde. A janela de relatório também não abre o portal cativo automaticamente.
+O relatório é fechado **todos os dias às 12:00, hora local de Portugal continental**. No arranque normal, o Wi-Fi tem até 60 segundos para ligar e receber uma confirmação NTP antes de iniciar Zigbee. Se falhar, tenta novamente uma hora depois. O envio diário também pede uma nova sincronização na própria ligação Wi-Fi. Se a hora ficar válida depois do meio-dia, o equipamento pode enviar o relatório logo nessa sessão.
 
 O primeiro relatório cobre o período desde o arranque até às 12:00 seguintes. Depois, cada janela vai das 12:00 às 12:00. Se o Wi-Fi ou ntfy falhar ao meio-dia, o relatório fica pendente e o envio é tentado novamente de hora a hora. O router regressa a Zigbee depois de cada tentativa.
 

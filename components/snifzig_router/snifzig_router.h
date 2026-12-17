@@ -7,6 +7,7 @@
 #include <vector>
 #include "esphome/core/component.h"
 #include "esp_zigbee.h"
+#include "esphome/core/time.h"
 
 namespace esphome::snifzig_router {
 class Router : public Component {
@@ -22,6 +23,8 @@ class Router : public Component {
   void pair() { pairing_pending_ = true; }
   bool pairing() const { return state_ == State::RUNNING && steering_; }
   bool try_pair();
+  void request_time_sync();
+  bool close_today(const ESPTime &now, int &scheduled, int delivered);
   void freeze_report(int date = 0);
   bool take_wifi_request();
   bool report_due() const;

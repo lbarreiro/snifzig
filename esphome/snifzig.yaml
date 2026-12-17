@@ -24,7 +24,9 @@ esphome:
                 id: wifi_session
                 purpose: 2
           else:
-            - lambda: id(mesh).start();
+            - script.execute:
+                id: wifi_session
+                purpose: 3
 
 external_components:
   - source:
@@ -54,6 +56,9 @@ wifi:
   password: "${snifzig_wifi_password}"
   reboot_timeout: 0s
   power_save_mode: none
+  on_connect:
+    then:
+      - lambda: id(mesh).request_time_sync();
   ap:
     ssid: "Snifzig"
     ap_timeout: 30s
@@ -80,6 +85,7 @@ time:
       - pool.ntp.org
     on_time_sync:
       then:
+        - lambda: id(clock_retry_pending) = false;
         - logger.log: "Relógio sincronizado por NTP."
 
 preferences:
@@ -111,6 +117,10 @@ globals:
     type: int
     restore_value: true
     initial_value: "0"
+
+  - id: clock_retry_pending
+    type: bool
+    initial_value: "true"
 
   - id: last_clock_sync_ms
     type: uint32_t
@@ -188,34 +198,13 @@ interval:
             id(pairing_requested) = false;
           }
 
-      # A primeira sincronização NTP só interrompe Zigbee depois de o router
-      # estar associado. Se falhar, volta a tentar de seis em seis horas.
       - if:
           condition:
             lambda: |-
-              return id(wifi_mode) == 0 && id(mesh).joined() &&
-                     !id(snifzig_clock).now().is_valid() &&
-                     millis() > 60000UL &&
-                     (id(last_clock_sync_ms) == 0 ||
-                      uint32_t(millis() - id(last_clock_sync_ms)) >= 21600000UL);
+              return id(wifi_mode) == 0 &&
+                     id(mesh).close_today(id(snifzig_clock).now(), id(last_report_scheduled),
+                                          id(last_report_delivered));
           then:
-            - lambda: id(last_clock_sync_ms) = millis();
-            - script.execute:
-                id: wifi_session
-                purpose: 3
-
-      - if:
-          condition:
-            lambda: |-
-              const auto now = id(snifzig_clock).now();
-              if (id(wifi_mode) != 0 || !now.is_valid() || now.hour < 12) return false;
-              const int today = now.year * 10000 + now.month * 100 + now.day_of_month;
-              if (today <= id(last_report_scheduled) || today <= id(last_report_delivered)) return false;
-              id(last_report_scheduled) = today;
-              return true;
-          then:
-            - lambda: |-
-                id(mesh).freeze_report(id(last_report_scheduled));
             - script.execute:
                 id: wifi_session
                 purpose: 1
@@ -238,6 +227,16 @@ interval:
                 id: wifi_session
                 purpose: 1
 
+      - if:
+          condition:
+            lambda: |-
+              return id(wifi_mode) == 0 && id(clock_retry_pending) &&
+                     uint32_t(millis() - id(last_clock_sync_ms)) >= 3600000UL;
+          then:
+            - script.execute:
+                id: wifi_session
+                purpose: 3
+
   - interval: 100ms
     then:
       - lambda: |-
@@ -258,7 +257,12 @@ script:
     parameters:
       purpose: int
     then:
-      - lambda: id(wifi_mode) = purpose;
+      - lambda: |-
+          id(wifi_mode) = purpose;
+          if (purpose != 2) {
+            id(clock_retry_pending) = true;
+            id(last_clock_sync_ms) = millis();
+          }
 
       - wait_until:
           condition:
@@ -274,6 +278,8 @@ script:
           condition:
             lambda: return id(mesh).stopped();
           then:
+            - lambda: |-
+                id(station).set_ap_timeout(purpose == 2 ? 30000UL : 0UL);
             - wifi.enable:
 
             - if:
@@ -289,65 +295,52 @@ script:
                       timeout: 10min
 
                 else:
+                  # Um único prazo inclui associação, DHCP e resposta NTP.
+                  - wait_until:
+                      condition:
+                        lambda: return !id(clock_retry_pending);
+                      timeout: 60s
+                  - lambda: |-
+                      if (id(clock_retry_pending))
+                        ESP_LOGW("snifzig", "Sem confirmação NTP em 60 s (Wi-Fi %s). Nova tentativa em 1 h",
+                                 id(station).is_connected() ? "ligado" : "desligado");
+                      id(mesh).close_today(id(snifzig_clock).now(), id(last_report_scheduled),
+                                           id(last_report_delivered));
+                  - if:
+                      condition: wifi.connected
+                      then:
+                        - lambda: id(sent) = true;
+                        - while:
+                            condition:
+                              lambda: |-
+                                return id(station).is_connected() &&
+                                       id(mesh).has_page() && id(sent);
+                            then:
+                              - lambda: id(sent) = false;
+                              - http_request.post:
+                                  url: "${ntfy_publish_url}"
+                                  request_headers:
+                                    Content-Type: "text/plain; charset=utf-8"
+                                    Authorization: "${ntfy_authorization}"
+                                  body: !lambda return id(mesh).page();
+                                  on_response:
+                                    then:
+                                      - lambda: |-
+                                          id(sent) = response->status_code >= 200 &&
+                                                     response->status_code < 300;
+                                          if (id(sent)) {
+                                            const int date = id(mesh).accepted();
+                                            if (date > id(last_report_delivered)) {
+                                              id(last_report_delivered) = date;
+                                              ESP_LOGI("snifzig", "ntfy confirmou o relatório de %d", date);
+                                            }
+                                          }
+                              - delay: 10ms
                   - if:
                       condition:
-                        lambda: return purpose == 3;
+                        lambda: return id(mesh).has_page();
                       then:
-                        # Sincronização inicial: nunca espera o suficiente para
-                        # abrir o portal cativo automaticamente.
-                        - wait_until:
-                            condition: wifi.connected
-                            timeout: 20s
-                        - if:
-                            condition: wifi.connected
-                            then:
-                              - wait_until:
-                                  condition:
-                                    lambda: return id(snifzig_clock).now().is_valid();
-                                  timeout: 8s
-                      else:
-                        # Relatório: 25 s, abaixo do timeout do portal cativo.
-                        - wait_until:
-                            condition: wifi.connected
-                            timeout: 25s
-                        - if:
-                            condition: wifi.connected
-                            then:
-                              - lambda: id(sent) = true;
-                              - while:
-                                  condition:
-                                    lambda: |-
-                                      return id(station).is_connected() &&
-                                             id(mesh).has_page() && id(sent);
-                                  then:
-                                    - lambda: id(sent) = false;
-                                    - http_request.post:
-                                        url: "${ntfy_publish_url}"
-                                        request_headers:
-                                          Content-Type: "text/plain; charset=utf-8"
-                                          Authorization: "${ntfy_authorization}"
-                                        body: !lambda return id(mesh).page();
-                                        on_response:
-                                          then:
-                                            - lambda: |-
-                                                id(sent) = response->status_code >= 200 &&
-                                                           response->status_code < 300;
-                                                if (id(sent)) {
-                                                  const int date = id(mesh).accepted();
-                                                  if (date > id(last_report_delivered)) {
-                                                    id(last_report_delivered) = date;
-                                                    ESP_LOGI("snifzig", "ntfy confirmou o relatório de %d", date);
-                                                  }
-                                                }
-                                    - delay: 10ms
-                            else:
-                              - lambda: id(mesh).defer_retry();
-
-                        - if:
-                            condition:
-                              lambda: return id(mesh).has_page();
-                            then:
-                              - lambda: id(mesh).defer_retry();
+                        - lambda: id(mesh).defer_retry();
 
             - wifi.disable:
 

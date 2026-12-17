@@ -6,6 +6,8 @@
 #include <vector>
 
 #include "esp_attr.h"
+#include "esp_sntp.h"
+#include "ezbee/zcl/cluster/time.h"
 #include "esp_system.h"
 #include "esphome/core/application.h"
 #include "esphome/core/hal.h"
@@ -60,6 +62,25 @@ void Router::start() {
   }
 }
 
+void Router::request_time_sync() {
+  esp_sntp_restart();
+}
+
+bool Router::close_today(const ESPTime &now, int &scheduled, int delivered) {
+  if (!now.is_valid() || now.hour < 12) return false;
+  const int today = now.year * 10000 + now.month * 100 + now.day_of_month;
+  if (today <= scheduled || today <= delivered) return false;
+  scheduled = today;
+  freeze_report(today);
+  return true;
+}
+
+static uint32_t device_zcl_time() {
+  constexpr time_t zigbee_epoch = 946684800;
+  const time_t now = time(nullptr);
+  return now < zigbee_epoch ? UINT32_MAX : static_cast<uint32_t>(now - zigbee_epoch);
+}
+
 bool Router::setup_network() {
   auto device = ezb_af_create_device_desc();
   ezb_af_ep_config_t config{};
@@ -75,7 +96,11 @@ bool Router::setup_network() {
   auto ident = ezb_zcl_identify_create_cluster_desc(&identify, EZB_ZCL_CLUSTER_SERVER);
   static const uint8_t model[] = {7, 'S', 'n', 'i', 'f', 'z', 'i', 'g'};
   static const uint8_t maker[] = {9, 'l', 'b', 'a', 'r', 'r', 'e', 'i', 'r', 'o'};
-  if (!device || !ep || !cluster || !ident) return false;
+  ezb_zcl_time_cluster_config_t clock_config{};
+  clock_config.time = device_zcl_time();
+  clock_config.time_status = clock_config.time == UINT32_MAX ? 0 : EZB_ZCL_TIME_TIME_STATUS_MASTER;
+  auto clock = ezb_zcl_time_create_cluster_desc(&clock_config, EZB_ZCL_CLUSTER_SERVER);
+  if (!device || !ep || !cluster || !ident || !clock) return false;
 
   ezb_zha_mains_power_outlet_config_t wifi_config = EZB_ZHA_MAINS_POWER_OUTLET_CONFIG();
   auto wifi_ep = ezb_zha_create_mains_power_outlet(WIFI_ENDPOINT, &wifi_config);
@@ -84,10 +109,12 @@ bool Router::setup_network() {
   ezb_zcl_basic_cluster_desc_add_attr(cluster, EZB_ZCL_ATTR_BASIC_MODEL_IDENTIFIER_ID, model);
   ezb_zcl_basic_cluster_desc_add_attr(cluster, EZB_ZCL_ATTR_BASIC_MANUFACTURER_NAME_ID, maker);
   return ezb_af_endpoint_add_cluster_desc(ep, cluster) == EZB_ERR_NONE &&
+         ezb_af_endpoint_add_cluster_desc(ep, clock) == EZB_ERR_NONE &&
          ezb_af_endpoint_add_cluster_desc(ep, ident) == EZB_ERR_NONE &&
          ezb_af_device_add_endpoint_desc(device, ep) == EZB_ERR_NONE &&
          ezb_af_device_add_endpoint_desc(device, wifi_ep) == EZB_ERR_NONE &&
-         ezb_af_device_desc_register(device) == EZB_ERR_NONE;
+         ezb_af_device_desc_register(device) == EZB_ERR_NONE &&
+         ezb_zcl_time_server_interface_register(1, {device_zcl_time, [](uint32_t) {}}) == EZB_ERR_NONE;
 }
 
 void Router::task(void *arg) {
