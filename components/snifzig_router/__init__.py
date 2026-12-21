@@ -16,6 +16,7 @@ CONFIG_SCHEMA = cv.All(cv.Schema({cv.GenerateID(): cv.declare_id(Router)}).exten
 async def to_code(config):
     # The portal needs nearby SSIDs from scans performed before fallback starts.
     wifi.request_wifi_scan_results()
+    esp32.include_builtin_idf_component("esp_driver_tsens")
     esp32.add_idf_component(name="espressif/esp-zigbee-lib", ref="2.1.1")
     esp32.require_mbedtls_tls_extras({"CONFIG_MBEDTLS_CCM_C"})
     esp32.add_idf_sdkconfig_option("CONFIG_ZB_ENABLED", True)

@@ -43,19 +43,8 @@ O primeiro relatório cobre o período desde o arranque até às 12:00 seguintes
 
 ### Conteúdo
 
-- **Resumo:** início/fim da janela, minutos observados, leituras completas e falhadas.
-- **Encaminhamento real:** total de tramas unicast encaminhadas pelo Snifzig, usando o contador de diagnóstico NWK do ESP Zigbee SDK.
-- **Tráfego:** APS unicast recebidas, enviadas com sucesso, retries e falhas; MAC RX, pedidos TX e falhas TX.
-- **Estabilidade:** equipamentos que entraram/reentraram através do Snifzig, filhos removidos, vizinhos adicionados/removidos/obsoletos e descobertas de rota.
-- **Filhos diretos:** minutos observados como filho, percentagem da janela, períodos, LQI médio/mínimo/máximo e RSSI médio.
-- **Routers e vizinhos:** tipo de dispositivo, relação observada, LQI e RSSI.
-- **Rotas conhecidas:** destino, próximo salto, estado e número de leituras em que a rota esteve ativa.
-- **Erros do stack:** falhas de segurança, alocação de buffers e validação, quando existirem.
+O ntfy envia uma mensagem com duas linhas: pacotes unicast encaminhados e ligações observadas na janela. Cada endereço IEEE conta uma vez. Um equipamento observado como filho conta apenas nessa categoria. A fila em RAM conserva até dois relatórios pendentes; um reinício perde essa fila.
 
-Os contadores de encaminhamento são agregados. O SDK fornece o total de unicast encaminhados, mas não atribui cada trama encaminhada ou falha a um endereço de destino. As rotas listadas são entradas da tabela local do Snifzig; não representam contagens de mensagens por rota.
+### Temperatura e afinação
 
-O relatório exclui amostras LQI zero e RSSI fora do intervalo plausível de -100 a 0 dBm, em vez de as misturar nas médias. Os equipamentos são identificados pelo endereço curto e IEEE; o Snifzig não conhece os nomes amigáveis configurados no Zigbee2MQTT.
-
-As mensagens são divididas em partes abaixo de 3,2 kB. Só uma resposta HTTP 2xx confirma uma parte. Conserva até dois relatórios pendentes mais o período em curso. Se a fila estiver cheia, regista a omissão do novo período no log e no próximo relatório que conseguir guardar. Uma resposta perdida após aceitação pelo servidor pode duplicar a parte; a numeração permite identificá-la.
-
-**Os dados, contadores e relatórios pendentes ficam em RAM.** Corte de energia, reinício ou instalação OTA perdem o período em curso e a fila pendente. As credenciais Zigbee são persistentes.
+Atualiza o conversor externo `zigbee2mqtt/snifzig.mjs` no Zigbee2MQTT. Depois de instalar o firmware, reconfigura o dispositivo para ligar o cluster de temperatura ao coordenador. O Snifzig publica uma leitura a cada cinco minutos em Zigbee e volta a publicar depois de regressar do Wi-Fi. O campo Afinação soma um ajuste em °C à leitura apresentada (inicialmente 0, passo de 0,1). O ajuste fica guardado por dispositivo no Zigbee2MQTT.
