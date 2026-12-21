@@ -13,7 +13,8 @@ const lisbon = new Intl.DateTimeFormat('pt-PT', {
 const meshKeys = ['filhos_ligados', 'vizinhos_observados', 'tramas_reencaminhadas', 'ultima_trama'];
 const meshCluster = 'snifzigMesh';
 const meshDefinition = {
-    ID: 0xfc31, attributes: {snapshot: {ID: 0, type: Zcl.DataType.OCTET_STR}},
+    ID: 0xfc31, name: meshCluster,
+    attributes: {snapshot: {ID: 0, name: 'snapshot', type: Zcl.DataType.OCTET_STR}},
     commands: {}, commandsResponse: {},
 };
 const readMesh = (device) => device.getEndpoint(1).read(meshCluster, ['snapshot']);
