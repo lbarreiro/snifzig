@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <array>
 #include <deque>
 #include <map>
 #include <string>
@@ -47,6 +48,14 @@ class Router : public Component {
   bool setup_network();
   void sample();
   void read_diagnostics();
+  static constexpr size_t MAX_CHILDREN = 10;
+  using ChildAddresses = std::array<uint16_t, MAX_CHILDREN>;
+  // ZCL octet string: length, child count, other neighbours, relay total,
+  // time of last observed increment, and at most ten short child addresses.
+  using MeshSnapshot = std::array<uint8_t, 1 + 11 + 2 * MAX_CHILDREN>;
+  void publish_mesh(ChildAddresses &children, size_t count, uint16_t neighbors);
+  MeshSnapshot published_mesh_{};
+  uint32_t relay_total_{}, last_relay_time_{};
   bool publish_temperature();
 
   std::atomic<State> state_{State::OFF};

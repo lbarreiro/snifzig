@@ -1,6 +1,8 @@
 #include "snifzig_router.h"
 
 #include <cmath>
+#include <algorithm>
+#include "ezbee/zcl/cluster/custom.h"
 #include <ctime>
 #include "ezbee/zcl/cluster/temperature_measurement_desc.h"
 #include "ezbee/zcl/zcl_general_cmd.h"
@@ -25,6 +27,7 @@ static constexpr uint32_t MINUTE = 60000;
 static constexpr const char *TAG = "snifzig";
 static constexpr size_t MAX_PEERS = 96;
 static constexpr uint8_t WIFI_ENDPOINT = 2;
+static constexpr uint16_t MESH_CLUSTER = 0xFC31;
 static Router *router;
 static RTC_NOINIT_ATTR uint32_t recovery_marker;
 static constexpr uint32_t RECOVERY_MAGIC = 0x534E4946;
@@ -55,6 +58,7 @@ void Router::start() {
   state_ = State::STARTING;
   retry_mode_ = 0;
   next_temperature_ms_ = millis();
+  published_mesh_.fill(0);
   diagnostic_baseline_valid_ = false;
   if (xTaskCreate(task, "zigbee_router", 6144, this, 5, nullptr) != pdPASS) {
     ESP_LOGW(TAG, "Sem recursos para arrancar Zigbee. Nova tentativa em 5 s");
@@ -107,6 +111,16 @@ bool Router::setup_network() {
   auto temp = ezb_zcl_temperature_measurement_create_cluster_desc(&temp_config, EZB_ZCL_CLUSTER_SERVER);
   if (!device || !ep || !cluster || !ident || !clock || !temp) return false;
 
+  ezb_zcl_custom_cluster_config_t mesh_config{};
+  mesh_config.cluster_id = MESH_CLUSTER;
+  auto mesh = ezb_zcl_custom_create_cluster_desc(&mesh_config, EZB_ZCL_CLUSTER_SERVER);
+  MeshSnapshot initial{};
+  initial[0] = initial.size() - 1;
+  initial[1] = UINT8_MAX;  // Waiting for the first complete neighbor scan.
+  if (!mesh || ezb_zcl_custom_cluster_desc_add_attr(mesh, 0, EZB_ZCL_ATTR_TYPE_OCTSTR,
+          EZB_ZCL_ATTR_ACCESS_READ | EZB_ZCL_ATTR_ACCESS_REPORTING, initial.data()) != EZB_ERR_NONE)
+    return false;
+
   ezb_zha_mains_power_outlet_config_t wifi_config = EZB_ZHA_MAINS_POWER_OUTLET_CONFIG();
   auto wifi_ep = ezb_zha_create_mains_power_outlet(WIFI_ENDPOINT, &wifi_config);
   if (!wifi_ep) return false;
@@ -114,6 +128,7 @@ bool Router::setup_network() {
   ezb_zcl_basic_cluster_desc_add_attr(cluster, EZB_ZCL_ATTR_BASIC_MODEL_IDENTIFIER_ID, model);
   ezb_zcl_basic_cluster_desc_add_attr(cluster, EZB_ZCL_ATTR_BASIC_MANUFACTURER_NAME_ID, maker);
   return ezb_af_endpoint_add_cluster_desc(ep, cluster) == EZB_ERR_NONE &&
+         ezb_af_endpoint_add_cluster_desc(ep, mesh) == EZB_ERR_NONE &&
          ezb_af_endpoint_add_cluster_desc(ep, temp) == EZB_ERR_NONE &&
          ezb_af_endpoint_add_cluster_desc(ep, clock) == EZB_ERR_NONE &&
          ezb_af_endpoint_add_cluster_desc(ep, ident) == EZB_ERR_NONE &&
@@ -129,7 +144,7 @@ void Router::task(void *arg) {
   cfg.platform_config.storage_partition_name = "nvs";
   cfg.platform_config.radio_config.radio_mode = ESP_ZIGBEE_RADIO_MODE_NATIVE;
   cfg.device_config.device_type = EZB_NWK_DEVICE_TYPE_ROUTER;
-  cfg.device_config.zczr_config.max_children = 10;
+  cfg.device_config.zczr_config.max_children = MAX_CHILDREN;
 
   bool clean = true;
   if (esp_zigbee_init(&cfg) == ESP_OK) {
@@ -210,7 +225,12 @@ bool Router::stop() {
 
 void Router::read_diagnostics() {
   const uint16_t current = ezb_diag_get_counter(EZB_DIAG_COUNTER_RELAYED_UNICAST);
-  if (diagnostic_baseline_valid_) relayed_unicast_ += static_cast<uint16_t>(current - last_relayed_);
+  if (diagnostic_baseline_valid_) {
+    const uint16_t delta = static_cast<uint16_t>(current - last_relayed_);
+    relayed_unicast_ += delta;
+    relay_total_ += delta;
+    if (delta) last_relay_time_ = device_zcl_time();
+  }
   last_relayed_ = current;
   diagnostic_baseline_valid_ = true;
 }
@@ -238,10 +258,40 @@ bool Router::publish_temperature() {
   return sent;
 }
 
+void Router::publish_mesh(ChildAddresses &children, size_t count, uint16_t neighbors) {
+  std::sort(children.begin(), children.begin() + count);
+  MeshSnapshot value{};
+  value[0] = value.size() - 1;
+  value[1] = count;
+  value[2] = neighbors;
+  value[3] = neighbors >> 8;
+  for (unsigned i = 0; i < 4; ++i) {
+    value[4 + i] = relay_total_ >> (8 * i);
+    value[8 + i] = last_relay_time_ >> (8 * i);
+  }
+  for (size_t i = 0; i < count; ++i) {
+    value[12 + 2 * i] = children[i];
+    value[13 + 2 * i] = children[i] >> 8;
+  }
+  if (value == published_mesh_) return;
+  if (ezb_zcl_set_attr_value(1, MESH_CLUSTER, EZB_ZCL_CLUSTER_SERVER, 0,
+                             EZB_ZCL_STD_MANUF_CODE, value.data(), false) != 0) return;
+  ezb_zcl_report_attr_cmd_t report{};
+  report.cmd_ctrl.fc.direction = EZB_ZCL_CMD_DIRECTION_TO_CLI;
+  report.cmd_ctrl.dst_addr.addr_mode = EZB_ADDR_MODE_NONE;
+  report.cmd_ctrl.src_ep = 1;
+  report.cmd_ctrl.cluster_id = MESH_CLUSTER;
+  report.payload.attr_id = 0;
+  if (ezb_zcl_report_attr_cmd_req(&report) == EZB_ERR_NONE) published_mesh_ = value;
+}
+
 void Router::sample() {
   if (!joined_ || !esp_zigbee_lock_acquire(pdMS_TO_TICKS(25))) return;
   read_diagnostics();
   ezb_nwk_info_iterator_t it = EZB_NWK_INFO_ITERATOR_INIT;
+  ChildAddresses children{};
+  size_t child_count = 0;
+  uint16_t neighbors = 0;
   ezb_nwk_neighbor_info_t info{};
   ezb_err_t result;
   do {
@@ -250,11 +300,17 @@ void Router::sample() {
 
     const uint64_t ieee = info.ieee_addr.u64;
     if (!ieee || ieee == UINT64_MAX) continue;
+    if (info.relationship == EZB_NWK_RELATIONSHIP_CHILD) {
+      if (child_count < children.size()) children[child_count++] = info.short_addr;
+    } else {
+      ++neighbors;
+    }
     if (!peers_.count(ieee) && peers_.size() >= MAX_PEERS) continue;
     auto &peer = peers_[ieee];
     peer.device_type = info.device_type;
     if (info.relationship == EZB_NWK_RELATIONSHIP_CHILD) peer.was_child = true;
   } while (it != EZB_NWK_INFO_ITERATOR_EOT);
+  if (result == EZB_ERR_NONE || result == EZB_ERR_NOT_FOUND) publish_mesh(children, child_count, neighbors);
   esp_zigbee_lock_release();
 }
 

@@ -1,6 +1,7 @@
 import * as exposes from 'zigbee-herdsman-converters/lib/exposes';
 
-import {poll} from 'zigbee-herdsman-converters/lib/modernExtend';
+import {Zcl} from 'zigbee-herdsman';
+import {deviceAddCustomCluster, poll} from 'zigbee-herdsman-converters/lib/modernExtend';
 
 const readClock = (device) => device.getEndpoint(1).read('genTime', ['time']);
 const offset = (device) => device.meta.snifzigTemperatureOffset ?? 0;
@@ -9,17 +10,52 @@ const lisbon = new Intl.DateTimeFormat('pt-PT', {
     timeZone: 'Europe/Lisbon', dateStyle: 'short', timeStyle: 'medium',
 });
 
+const meshKeys = ['filhos_ligados', 'vizinhos_observados', 'tramas_reencaminhadas', 'ultima_trama'];
+const meshCluster = 'snifzigMesh';
+const meshDefinition = {
+    ID: 0xfc31, attributes: {snapshot: {ID: 0, type: Zcl.DataType.OCTET_STR}},
+    commands: {}, commandsResponse: {},
+};
+const readMesh = (device) => device.getEndpoint(1).read(meshCluster, ['snapshot']);
+
+function decodeMesh(bytes) {
+    if (!Buffer.isBuffer(bytes) && !(bytes instanceof Uint8Array) && !Array.isArray(bytes)) return;
+    const value = Buffer.from(bytes);
+    if (value.length !== 31 || value[0] > 10) return;
+    const count = value[0];
+    const children = Array.from({length: count}, (_, i) =>
+        '0x' + value.readUInt16LE(11 + 2 * i).toString(16).toUpperCase().padStart(4, '0'));
+    const time = value.readUInt32LE(7);
+    return {
+        filhos_ligados: count ? count + ' · ' + children.join(', ') : '0',
+        vizinhos_observados: value.readUInt16LE(1),
+        tramas_reencaminhadas: value.readUInt32LE(3),
+        ultima_trama: time === 0 ? 'Nenhuma desde o arranque' : time === 0xffffffff ? 'Hora indisponível' :
+            lisbon.format(new Date(Date.UTC(2000, 0, 1) + time * 1000)),
+    };
+}
+
 export default {
     zigbeeModel: ['Snifzig'],
     model: 'Snifzig',
     vendor: 'lbarreiro',
     description: 'Router Zigbee com janela de manutenção Wi-Fi',
-    extend: [poll({key: 'hora_snifzig', defaultIntervalSeconds: 3600, poll: readClock})],
+    extend: [
+        deviceAddCustomCluster(meshCluster, meshDefinition),
+        poll({key: 'hora_snifzig', defaultIntervalSeconds: 3600, poll: readClock}),
+    ],
     configure: async (device, coordinatorEndpoint) => {
+        device.addCustomCluster(meshCluster, meshDefinition);
         await readClock(device);
         await device.getEndpoint(1).bind('msTemperatureMeasurement', coordinatorEndpoint);
+        await device.getEndpoint(1).bind(meshCluster, coordinatorEndpoint);
+        await readMesh(device);
     },
     fromZigbee: [{
+        cluster: meshCluster,
+        type: ['attributeReport', 'readResponse'],
+        convert: (_model, msg) => decodeMesh(msg.data.snapshot),
+    }, {
         cluster: 'msTemperatureMeasurement',
         type: ['attributeReport', 'readResponse'],
         convert: (_model, msg) => {
@@ -39,6 +75,13 @@ export default {
         },
     }],
     exposes: [
+        exposes.presets.text('filhos_ligados', exposes.access.STATE_GET).withLabel('Filhos ligados'),
+        exposes.presets.numeric('vizinhos_observados', exposes.access.STATE_GET).withLabel('Vizinhos observados')
+            .withDescription('Vizinhos na última leitura completa, incluindo o coordenador e excluindo filhos'),
+        exposes.presets.numeric('tramas_reencaminhadas', exposes.access.STATE_GET).withLabel('Tramas reencaminhadas')
+            .withDescription('Total desde o arranque'),
+        exposes.presets.text('ultima_trama', exposes.access.STATE_GET).withLabel('Última trama')
+            .withDescription('Hora da leitura que detetou o último encaminhamento, com resolução de um minuto'),
         exposes.presets.temperature().withLabel('Temperatura').withAccess(exposes.access.STATE_GET),
         exposes.presets.numeric('afinacao', exposes.access.ALL).withLabel('Afinação')
             .withUnit('°C').withValueMin(-30).withValueMax(30).withValueStep(0.1),
@@ -48,6 +91,9 @@ export default {
             .withLabel('Abrir Wi-Fi').withDescription('Abre o Wi-Fi para OTA durante dez minutos'),
     ],
     toZigbee: [{
+        key: meshKeys,
+        convertGet: async (_entity, _key, meta) => { await readMesh(meta.device); },
+    }, {
         key: ['temperature'],
         convertGet: async (_entity, _key, meta) => {
             await meta.device.getEndpoint(1).read('msTemperatureMeasurement', ['measuredValue']);
