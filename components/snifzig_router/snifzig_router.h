@@ -48,6 +48,12 @@ class Router : public Component {
   bool setup_network();
   void sample();
   void read_diagnostics();
+  bool begin_commissioning(ezb_bdb_comm_mode_mask_t mode);
+  bool load_join_channel();
+  bool store_join_channel(uint8_t channel);
+  uint8_t join_channel_{};
+  bool channel_loaded_{};
+  bool pairing_reset_requested_{};
   static constexpr size_t MAX_CHILDREN = 10;
   using ChildAddresses = std::array<uint16_t, MAX_CHILDREN>;
   // ZCL octet string: length, child count, other neighbours, relay total,

@@ -8,6 +8,8 @@
 #include "ezbee/zcl/zcl_general_cmd.h"
 
 #include "esp_attr.h"
+#include "nvs.h"
+#include "ezbee/aps.h"
 #include "esp_sntp.h"
 #include "ezbee/zcl/cluster/time.h"
 #include "esp_system.h"
@@ -148,6 +150,7 @@ void Router::task(void *arg) {
 
   bool clean = true;
   if (esp_zigbee_init(&cfg) == ESP_OK) {
+    self->pairing_reset_requested_ = false;
     ezb_bdb_set_router_rejoin_required(true);
     ezb_aps_secur_enable_distributed_security(false);
     if (ezb_app_signal_add_handler(signal) == EZB_ERR_NONE &&
@@ -172,23 +175,91 @@ void Router::task(void *arg) {
   vTaskDelete(nullptr);
 }
 
+// Accessed only from the Zigbee task or while holding the Zigbee stack lock.
+bool Router::load_join_channel() {
+  if (channel_loaded_) return true;
+  nvs_handle_t handle;
+  uint8_t channel = 0;
+  esp_err_t err = nvs_open("snifzig_router", NVS_READONLY, &handle);
+  if (err == ESP_OK) {
+    err = nvs_get_u8(handle, "join_channel", &channel);
+    nvs_close(handle);
+  }
+  if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) {
+    ESP_LOGE(TAG, "Falha ao ler canal Zigbee: %s", esp_err_to_name(err));
+    return false;
+  }
+  if (err == ESP_OK && (channel < 11 || channel > 26)) {
+    ESP_LOGE(TAG, "Canal Zigbee guardado inválido; usa BOOT longo para emparelhar");
+    return false;
+  }
+  join_channel_ = err == ESP_OK ? channel : 0;
+  channel_loaded_ = true;
+  return true;
+}
+
+bool Router::store_join_channel(uint8_t channel) {
+  nvs_handle_t handle;
+  esp_err_t err = nvs_open("snifzig_router", NVS_READWRITE, &handle);
+  if (err == ESP_OK) {
+    err = channel ? nvs_set_u8(handle, "join_channel", channel) : nvs_erase_key(handle, "join_channel");
+    if (!channel && err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
+    if (err == ESP_OK) err = nvs_commit(handle);
+    nvs_close(handle);
+  }
+  if (err != ESP_OK) {
+    ESP_LOGE(TAG, "Falha ao guardar/limpar canal Zigbee: %s", esp_err_to_name(err));
+    return false;
+  }
+  join_channel_ = channel;
+  channel_loaded_ = true;
+  return true;
+}
+
+bool Router::begin_commissioning(ezb_bdb_comm_mode_mask_t mode) {
+  if (pairing_reset_requested_ || !load_join_channel()) return false;
+  const uint32_t mask = join_channel_ ? (1UL << join_channel_) : 0x07FFF800UL;
+  if (ezb_aps_set_channel_mask(mask) != EZB_ERR_NONE ||
+      ezb_bdb_set_primary_channel_set(mask) != EZB_ERR_NONE ||
+      ezb_bdb_set_secondary_channel_set(mask) != EZB_ERR_NONE) {
+    ESP_LOGE(TAG, "Falha ao aplicar máscara Zigbee 0x%08lx", static_cast<unsigned long>(mask));
+    return false;
+  }
+  if (join_channel_) ESP_LOGI(TAG, "Reentrada Zigbee restrita ao canal %u", join_channel_);
+  else ESP_LOGI(TAG, "Sem canal de associação guardado: canais Zigbee 11 a 26 disponíveis");
+  return ezb_bdb_start_top_level_commissioning(mode) == EZB_ERR_NONE;
+}
+
 bool Router::signal(const ezb_app_signal_t *event) {
   const auto type = ezb_app_signal_get_type(event);
   if (type == EZB_ZDO_SIGNAL_SKIP_STARTUP) {
-    if (ezb_bdb_start_top_level_commissioning(EZB_BDB_MODE_INITIALIZATION) != EZB_ERR_NONE)
+    if (!router->begin_commissioning(EZB_BDB_MODE_INITIALIZATION))
       router->retry_mode_ = EZB_BDB_MODE_INITIALIZATION;
   } else if (type == EZB_BDB_SIGNAL_DEVICE_FIRST_START || type == EZB_BDB_SIGNAL_DEVICE_REBOOT ||
              type == EZB_BDB_SIGNAL_STEERING) {
     auto status = *static_cast<const ezb_bdb_comm_status_t *>(ezb_app_signal_get_params(event));
     ESP_LOGI(TAG, "Zigbee %s: estado 0x%02x", ezb_app_signal_to_string(type), unsigned(status));
     router->steering_ = false;
+    if (router->pairing_reset_requested_) return true;
     if (status != EZB_BDB_STATUS_SUCCESS) {
       router->retry_mode_ = type == EZB_BDB_SIGNAL_STEERING ? EZB_BDB_MODE_NETWORK_STEERING
                                                             : EZB_BDB_MODE_INITIALIZATION;
     } else if (type != EZB_BDB_SIGNAL_STEERING && ezb_bdb_is_factory_new()) {
-      router->steering_ = ezb_bdb_start_top_level_commissioning(EZB_BDB_MODE_NETWORK_STEERING) == EZB_ERR_NONE;
+      if (router->join_channel_) {
+        ESP_LOGW(TAG, "Associação Zigbee ausente; usa BOOT longo para voltar a emparelhar");
+        return true;
+      }
+      router->steering_ = router->begin_commissioning(EZB_BDB_MODE_NETWORK_STEERING);
       if (!router->steering_) router->retry_mode_ = EZB_BDB_MODE_NETWORK_STEERING;
     } else {
+      const uint8_t channel = ezb_nwk_get_current_channel();
+      if (!router->join_channel_ && channel >= 11 && channel <= 26) {
+        // Keep the channel in RAM even if a flash write fails.
+        router->join_channel_ = channel;
+        router->store_join_channel(channel);
+      }
+      ESP_LOGI(TAG, "Zigbee associado no canal %u após %lu ms", channel,
+               static_cast<unsigned long>(millis() - router->last_start_ms_));
       router->joined_ = true;
       router->retry_mode_ = 0;
     }
@@ -203,7 +274,13 @@ bool Router::signal(const ezb_app_signal_t *event) {
 
 bool Router::try_pair() {
   if (state_ != State::RUNNING || !esp_zigbee_lock_acquire(0)) return false;
-  ESP_LOGI(TAG, "BOOT: a iniciar novo emparelhamento Zigbee");
+  if (!store_join_channel(0)) {
+    esp_zigbee_lock_release();
+    return false;
+  }
+  pairing_reset_requested_ = true;
+  retry_mode_ = 0;
+  ESP_LOGI(TAG, "BOOT longo: canal limpo; novo emparelhamento nos canais 11 a 26");
   if (joined_) ezb_bdb_reset_via_local_action();
   else esp_zigbee_factory_reset();
   esp_zigbee_lock_release();
@@ -328,7 +405,7 @@ void Router::loop() {
       esp_zigbee_lock_acquire(pdMS_TO_TICKS(20))) {
     retry_join_ms_ = now;
     auto mode = retry_mode_.exchange(0);
-    if (mode && ezb_bdb_start_top_level_commissioning(static_cast<ezb_bdb_comm_mode_mask_t>(mode)) != EZB_ERR_NONE) {
+    if (mode && !begin_commissioning(static_cast<ezb_bdb_comm_mode_mask_t>(mode))) {
       retry_mode_ = mode;
       ESP_LOGW(TAG, "Pedido Zigbee recusado. Nova tentativa em 10 s");
     } else if (mode == EZB_BDB_MODE_NETWORK_STEERING) {
