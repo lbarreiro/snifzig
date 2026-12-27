@@ -34,10 +34,30 @@ static Router *router;
 static RTC_NOINIT_ATTR uint32_t recovery_marker;
 static constexpr uint32_t RECOVERY_MAGIC = 0x534E4946;
 
+static constexpr uint32_t ZIGBEE_FIRST_MAGIC = 0x5A494746;
+
 bool Router::take_recovery_boot() {
   const bool pending = esp_reset_reason() == ESP_RST_SW && recovery_marker == RECOVERY_MAGIC;
-  recovery_marker = 0;
+  if (pending) recovery_marker = 0;
   return pending;
+}
+
+bool Router::zigbee_first_boot() {
+  already_rebooted_for_join_ = esp_reset_reason() == ESP_RST_SW && recovery_marker == ZIGBEE_FIRST_MAGIC;
+  recovery_marker = 0;
+  return already_rebooted_for_join_ || pair_phase_ != PairPhase::NONE;
+}
+
+bool Router::store_pair_phase(PairPhase phase) {
+  nvs_handle_t handle;
+  esp_err_t err = nvs_open("snifzig_router", NVS_READWRITE, &handle);
+  if (err == ESP_OK) {
+    err = nvs_set_u8(handle, "pair_phase", static_cast<uint8_t>(phase));
+    if (err == ESP_OK) err = nvs_commit(handle);
+    nvs_close(handle);
+  }
+  if (err != ESP_OK) ESP_LOGE(TAG, "Falha ao guardar pedido de emparelhamento: %s", esp_err_to_name(err));
+  return err == ESP_OK;
 }
 
 void Router::reboot_for_recovery() {
@@ -47,6 +67,13 @@ void Router::reboot_for_recovery() {
 
 void Router::setup() {
   router = this;
+  nvs_handle_t handle;
+  if (nvs_open("snifzig_router", NVS_READONLY, &handle) == ESP_OK) {
+    uint8_t phase = 0;
+    if (nvs_get_u8(handle, "pair_phase", &phase) == ESP_OK && phase <= static_cast<uint8_t>(PairPhase::SEARCH))
+      pair_phase_ = static_cast<PairPhase>(phase);
+    nvs_close(handle);
+  }
   last_sample_ms_ = millis();
   temperature_sensor_config_t config = TEMPERATURE_SENSOR_CONFIG_DEFAULT(-10, 80);
   if (temperature_sensor_install(&config, &temperature_sensor_) != ESP_OK)
@@ -57,6 +84,7 @@ void Router::start() {
   if (state_ != State::OFF || (started_before_ && uint32_t(millis() - last_start_ms_) < 5000)) return;
   started_before_ = true;
   last_start_ms_ = millis();
+  join_watch_ms_ = last_start_ms_;
   state_ = State::STARTING;
   retry_mode_ = 0;
   next_temperature_ms_ = millis();
@@ -150,7 +178,7 @@ void Router::task(void *arg) {
 
   bool clean = true;
   if (esp_zigbee_init(&cfg) == ESP_OK) {
-    self->pairing_reset_requested_ = false;
+    self->association_missing_ = false;
     ezb_bdb_set_router_rejoin_required(true);
     ezb_aps_secur_enable_distributed_security(false);
     if (ezb_app_signal_add_handler(signal) == EZB_ERR_NONE &&
@@ -217,7 +245,7 @@ bool Router::store_join_channel(uint8_t channel) {
 }
 
 bool Router::begin_commissioning(ezb_bdb_comm_mode_mask_t mode) {
-  if (pairing_reset_requested_ || !load_join_channel()) return false;
+  if (!load_join_channel()) return false;
   const uint32_t mask = join_channel_ ? (1UL << join_channel_) : 0x07FFF800UL;
   if (ezb_aps_set_channel_mask(mask) != EZB_ERR_NONE ||
       ezb_bdb_set_primary_channel_set(mask) != EZB_ERR_NONE ||
@@ -233,6 +261,13 @@ bool Router::begin_commissioning(ezb_bdb_comm_mode_mask_t mode) {
 bool Router::signal(const ezb_app_signal_t *event) {
   const auto type = ezb_app_signal_get_type(event);
   if (type == EZB_ZDO_SIGNAL_SKIP_STARTUP) {
+    if (router->pair_phase_ == PairPhase::RESET) {
+      if (router->store_join_channel(0) && router->store_pair_phase(PairPhase::SEARCH)) {
+        ESP_LOGI(TAG, "A repor a associação Zigbee para procurar uma nova rede");
+        esp_zigbee_factory_reset();
+      }
+      return true;
+    }
     if (!router->begin_commissioning(EZB_BDB_MODE_INITIALIZATION))
       router->retry_mode_ = EZB_BDB_MODE_INITIALIZATION;
   } else if (type == EZB_BDB_SIGNAL_DEVICE_FIRST_START || type == EZB_BDB_SIGNAL_DEVICE_REBOOT ||
@@ -240,18 +275,24 @@ bool Router::signal(const ezb_app_signal_t *event) {
     auto status = *static_cast<const ezb_bdb_comm_status_t *>(ezb_app_signal_get_params(event));
     ESP_LOGI(TAG, "Zigbee %s: estado 0x%02x", ezb_app_signal_to_string(type), unsigned(status));
     router->steering_ = false;
-    if (router->pairing_reset_requested_) return true;
+
     if (status != EZB_BDB_STATUS_SUCCESS) {
       router->retry_mode_ = type == EZB_BDB_SIGNAL_STEERING ? EZB_BDB_MODE_NETWORK_STEERING
                                                             : EZB_BDB_MODE_INITIALIZATION;
     } else if (type != EZB_BDB_SIGNAL_STEERING && ezb_bdb_is_factory_new()) {
       if (router->join_channel_) {
         ESP_LOGW(TAG, "Associação Zigbee ausente; usa BOOT longo para voltar a emparelhar");
+        router->association_missing_ = true;
         return true;
       }
       router->steering_ = router->begin_commissioning(EZB_BDB_MODE_NETWORK_STEERING);
       if (!router->steering_) router->retry_mode_ = EZB_BDB_MODE_NETWORK_STEERING;
     } else {
+      if (router->pair_phase_ == PairPhase::SEARCH && type != EZB_BDB_SIGNAL_STEERING) {
+        // Power may have been lost between committing SEARCH and clearing the old datasets.
+        esp_zigbee_factory_reset();
+        return true;
+      }
       const uint8_t channel = ezb_nwk_get_current_channel();
       if (!router->join_channel_ && channel >= 11 && channel <= 26) {
         // Keep the channel in RAM even if a flash write fails.
@@ -260,6 +301,8 @@ bool Router::signal(const ezb_app_signal_t *event) {
       }
       ESP_LOGI(TAG, "Zigbee associado no canal %u após %lu ms", channel,
                static_cast<unsigned long>(millis() - router->last_start_ms_));
+      if (router->pair_phase_ == PairPhase::SEARCH && router->store_pair_phase(PairPhase::NONE))
+        router->pair_phase_ = PairPhase::NONE;
       router->joined_ = true;
       router->retry_mode_ = 0;
     }
@@ -268,22 +311,16 @@ bool Router::signal(const ezb_app_signal_t *event) {
     router->joined_ = false;
     auto *leave = static_cast<const ezb_zdo_signal_leave_params_t *>(ezb_app_signal_get_params(event));
     if (leave && leave->leave_type == EZB_ZDO_LEAVE_TYPE_RESET) esp_zigbee_factory_reset();
+    else router->retry_mode_ = EZB_BDB_MODE_INITIALIZATION;
   }
   return true;
 }
 
 bool Router::try_pair() {
-  if (state_ != State::RUNNING || !esp_zigbee_lock_acquire(0)) return false;
-  if (!store_join_channel(0)) {
-    esp_zigbee_lock_release();
-    return false;
-  }
-  pairing_reset_requested_ = true;
-  retry_mode_ = 0;
-  ESP_LOGI(TAG, "BOOT longo: canal limpo; novo emparelhamento nos canais 11 a 26");
-  if (joined_) ezb_bdb_reset_via_local_action();
-  else esp_zigbee_factory_reset();
-  esp_zigbee_lock_release();
+  // Called from ESPHome, even when the Zigbee task is unresponsive.
+  if (!store_pair_phase(PairPhase::RESET)) return false;
+  ESP_LOGI(TAG, "BOOT longo: a reiniciar diretamente em modo de emparelhamento");
+  App.safe_reboot();
   return true;
 }
 
@@ -294,6 +331,7 @@ bool Router::stop() {
     read_diagnostics();
     esp_zigbee_lock_release();
   }
+  stop_requested_ms_ = millis();
   state_ = State::STOPPING;
   if (esp_zigbee_stop() == ESP_OK) return true;
   state_ = State::RUNNING;
@@ -393,9 +431,32 @@ void Router::sample() {
 
 void Router::loop() {
   const auto now = millis();
+  if (state_ == State::STOPPING && now - stop_requested_ms_ >= 15000) {
+    ESP_LOGW(TAG, "Zigbee não confirmou a paragem; a reiniciar o equipamento");
+    recovery_marker = ZIGBEE_FIRST_MAGIC;
+    App.safe_reboot();
+    return;
+  }
   if (state_ == State::ERROR) {
     ESP_LOGE(TAG, "Estado do rádio incerto. A reiniciar para recuperar");
     reboot_for_recovery();
+    return;
+  }
+
+  if (joined_) {
+    join_watch_ms_ = now;
+    join_timeouts_ = 0;
+    already_rebooted_for_join_ = false;
+  } else if ((state_ == State::RUNNING || state_ == State::STARTING) && !association_missing_ &&
+             now - join_watch_ms_ >= 90000) {
+    join_watch_ms_ = now;
+    ESP_LOGW(TAG, "Sem associação Zigbee após 90 s; a recuperar o rádio");
+    if (state_ == State::STARTING || (!already_rebooted_for_join_ && ++join_timeouts_ >= 3)) {
+      recovery_marker = ZIGBEE_FIRST_MAGIC;
+      App.safe_reboot();
+    } else {
+      stop();  // The YAML restarts the stack once OFF and Wi-Fi is disabled.
+    }
     return;
   }
 

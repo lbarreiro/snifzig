@@ -17,6 +17,7 @@ class Router : public Component {
   void loop() override;
   void start();
   bool take_recovery_boot();
+  bool zigbee_first_boot();
   void reboot_for_recovery();
   bool stop();
   bool stopped() const { return state_ == State::OFF; }
@@ -53,7 +54,14 @@ class Router : public Component {
   bool store_join_channel(uint8_t channel);
   uint8_t join_channel_{};
   bool channel_loaded_{};
-  bool pairing_reset_requested_{};
+  // Pairing survives a reset until a fresh network association succeeds.
+  enum class PairPhase : uint8_t { NONE, RESET, SEARCH };
+  bool store_pair_phase(PairPhase phase);
+  PairPhase pair_phase_{PairPhase::NONE};
+  bool already_rebooted_for_join_{};
+  uint8_t join_timeouts_{};
+  uint32_t stop_requested_ms_{}, join_watch_ms_{};
+  std::atomic<bool> association_missing_{false};
   static constexpr size_t MAX_CHILDREN = 10;
   using ChildAddresses = std::array<uint16_t, MAX_CHILDREN>;
   // ZCL octet string: length, child count, other neighbours, relay total,
