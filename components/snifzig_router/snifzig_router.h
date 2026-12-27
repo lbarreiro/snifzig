@@ -50,6 +50,9 @@ class Router : public Component {
   void sample();
   void read_diagnostics();
   bool begin_commissioning(ezb_bdb_comm_mode_mask_t mode);
+  void verify_coordinator();
+  uintptr_t probe_generation_{};
+  std::atomic<bool> force_rejoin_{false};
   bool load_join_channel();
   bool store_join_channel(uint8_t channel);
   uint8_t join_channel_{};

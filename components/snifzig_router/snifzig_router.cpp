@@ -18,6 +18,7 @@
 #include "esphome/core/log.h"
 #include "ezbee/diag.h"
 #include "ezbee/nwk.h"
+#include "ezbee/zdo.h"
 #include "ezbee/zha.h"
 #include "ezbee/zcl/cluster/basic_desc.h"
 #include "ezbee/zcl/cluster/identify_desc.h"
@@ -179,7 +180,7 @@ void Router::task(void *arg) {
   bool clean = true;
   if (esp_zigbee_init(&cfg) == ESP_OK) {
     self->association_missing_ = false;
-    ezb_bdb_set_router_rejoin_required(true);
+    ezb_bdb_set_router_rejoin_required(self->force_rejoin_.load());
     ezb_aps_secur_enable_distributed_security(false);
     if (ezb_app_signal_add_handler(signal) == EZB_ERR_NONE &&
         self->setup_network() && esp_zigbee_start(false) == ESP_OK) {
@@ -253,9 +254,31 @@ bool Router::begin_commissioning(ezb_bdb_comm_mode_mask_t mode) {
     ESP_LOGE(TAG, "Falha ao aplicar máscara Zigbee 0x%08lx", static_cast<unsigned long>(mask));
     return false;
   }
-  if (join_channel_) ESP_LOGI(TAG, "Reentrada Zigbee restrita ao canal %u", join_channel_);
+  if (join_channel_) ESP_LOGI(TAG, "%s no canal %u", force_rejoin_ ? "Reentrada completa" : "Retoma Zigbee", join_channel_);
   else ESP_LOGI(TAG, "Sem canal de associação guardado: canais Zigbee 11 a 26 disponíveis");
   return ezb_bdb_start_top_level_commissioning(mode) == EZB_ERR_NONE;
+}
+
+// Called from the Zigbee task. Local startup success alone does not establish a working mesh path.
+void Router::verify_coordinator() {
+  ezb_zdo_node_desc_req_t request{};
+  request.dst_nwk_addr = 0x0000;
+  request.field.nwk_addr_of_interest = 0x0000;
+  request.user_ctx = reinterpret_cast<void *>(++probe_generation_);
+  request.cb = [](const ezb_zdo_node_desc_req_result_t *result, void *ctx) {
+    if (router->state_ != State::RUNNING || reinterpret_cast<uintptr_t>(ctx) != router->probe_generation_)
+      return;
+    if (result && result->error == EZB_ERR_NONE && result->rsp &&
+        result->rsp->status == EZB_ZDP_STATUS_SUCCESS && result->rsp->nwk_addr_of_interest == 0x0000) {
+      router->force_rejoin_ = false;
+      router->joined_ = true;
+      ESP_LOGI(TAG, "Ligação Zigbee confirmada pelo coordenador no canal %u", ezb_nwk_get_current_channel());
+    } else {
+      ESP_LOGW(TAG, "Sem resposta válida do coordenador");
+    }
+  };
+  if (ezb_zdo_node_desc_req(&request) != EZB_ERR_NONE)
+    ESP_LOGW(TAG, "Pedido de confirmação ao coordenador recusado");
 }
 
 bool Router::signal(const ezb_app_signal_t *event) {
@@ -299,15 +322,21 @@ bool Router::signal(const ezb_app_signal_t *event) {
         router->join_channel_ = channel;
         router->store_join_channel(channel);
       }
-      ESP_LOGI(TAG, "Zigbee associado no canal %u após %lu ms", channel,
+      ESP_LOGI(TAG, "Inicialização Zigbee concluída no canal %u após %lu ms", channel,
                static_cast<unsigned long>(millis() - router->last_start_ms_));
       if (router->pair_phase_ == PairPhase::SEARCH && router->store_pair_phase(PairPhase::NONE))
         router->pair_phase_ = PairPhase::NONE;
-      router->joined_ = true;
       router->retry_mode_ = 0;
+      if (type == EZB_BDB_SIGNAL_STEERING) {
+        router->joined_ = true;
+        router->force_rejoin_ = false;
+      } else {
+        router->verify_coordinator();
+      }
     }
   } else if (type == EZB_ZDO_SIGNAL_LEAVE) {
     router->steering_ = false;
+    ++router->probe_generation_;
     router->joined_ = false;
     auto *leave = static_cast<const ezb_zdo_signal_leave_params_t *>(ezb_app_signal_get_params(event));
     if (leave && leave->leave_type == EZB_ZDO_LEAVE_TYPE_RESET) esp_zigbee_factory_reset();
@@ -450,7 +479,8 @@ void Router::loop() {
   } else if ((state_ == State::RUNNING || state_ == State::STARTING) && !association_missing_ &&
              now - join_watch_ms_ >= 90000) {
     join_watch_ms_ = now;
-    ESP_LOGW(TAG, "Sem associação Zigbee após 90 s; a recuperar o rádio");
+    force_rejoin_ = true;
+    ESP_LOGW(TAG, "Sem ligação confirmada após 90 s; a recuperar com reentrada completa");
     if (state_ == State::STARTING || (!already_rebooted_for_join_ && ++join_timeouts_ >= 3)) {
       recovery_marker = ZIGBEE_FIRST_MAGIC;
       App.safe_reboot();
