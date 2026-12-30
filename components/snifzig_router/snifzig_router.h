@@ -50,7 +50,13 @@ class Router : public Component {
   void sample();
   void read_diagnostics();
   bool begin_commissioning(ezb_bdb_comm_mode_mask_t mode);
-  void verify_coordinator();
+  void verify_coordinator(bool periodic = false);
+  void monitor_connection(uint32_t now);
+  bool periodic_probe_{};  // Zigbee task or stack lock
+  std::atomic<bool> health_reply_{false};
+  bool health_waiting_{};
+  uint8_t health_failures_{};
+  uint32_t last_health_probe_ms_{};
   uintptr_t probe_generation_{};
   std::atomic<bool> force_rejoin_{false};
   bool load_join_channel();

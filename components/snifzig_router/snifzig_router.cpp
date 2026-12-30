@@ -169,6 +169,24 @@ bool Router::setup_network() {
          ezb_zcl_time_server_interface_register(1, {device_zcl_time, [](uint32_t) {}}) == EZB_ERR_NONE;
 }
 
+// Observe only the coordinator queries seen in the Z2M log. Returning false
+// leaves both the ZDO management and ZCL attribute responses to the SDK.
+static bool log_coordinator_query(const ezb_apsde_data_ind_t *ind) {
+  if (!ind || !ind->asdu || !ezb_address_is_short(&ind->src_address, 0)) return false;
+  const uint8_t *frame = ind->asdu;
+  if (ind->profile_id == 0 && ind->dst_endpoint == 0 && ind->asdu_length >= 2 &&
+      (ind->cluster_id == 0x0031 || ind->cluster_id == 0x0032)) {
+    ESP_LOGI(TAG, "RX coordenador: %s seq=%u índice=%u",
+             ind->cluster_id == 0x0031 ? "Mgmt_Lqi" : "Mgmt_Rtg", frame[0], frame[1]);
+  } else if (ind->profile_id == EZB_AF_HA_PROFILE_ID && ind->dst_endpoint == 1 &&
+             ind->cluster_id == EZB_ZCL_CLUSTER_ID_TIME && ind->asdu_length >= 5 &&
+             (frame[0] & 0x0F) == 0 && frame[2] == 0) {
+    ESP_LOGI(TAG, "RX coordenador: genTime.read seq=%u atributo=0x%04x",
+             frame[1], frame[3] | (frame[4] << 8));
+  }
+  return false;
+}
+
 void Router::task(void *arg) {
   auto *self = static_cast<Router *>(arg);
   esp_zigbee_config_t cfg{};
@@ -179,6 +197,7 @@ void Router::task(void *arg) {
 
   bool clean = true;
   if (esp_zigbee_init(&cfg) == ESP_OK) {
+    ezb_apsde_data_indication_handler_register(log_coordinator_query);
     self->association_missing_ = false;
     ezb_bdb_set_router_rejoin_required(self->force_rejoin_.load());
     ezb_aps_secur_enable_distributed_security(false);
@@ -260,7 +279,8 @@ bool Router::begin_commissioning(ezb_bdb_comm_mode_mask_t mode) {
 }
 
 // Called from the Zigbee task. Local startup success alone does not establish a working mesh path.
-void Router::verify_coordinator() {
+void Router::verify_coordinator(bool periodic) {
+  periodic_probe_ = periodic;
   ezb_zdo_node_desc_req_t request{};
   request.dst_nwk_addr = 0x0000;
   request.field.nwk_addr_of_interest = 0x0000;
@@ -270,6 +290,11 @@ void Router::verify_coordinator() {
       return;
     if (result && result->error == EZB_ERR_NONE && result->rsp &&
         result->rsp->status == EZB_ZDP_STATUS_SUCCESS && result->rsp->nwk_addr_of_interest == 0x0000) {
+      if (router->periodic_probe_) {
+        router->health_reply_ = true;
+        ESP_LOGI(TAG, "Verificação periódica: coordenador respondeu");
+        return;
+      }
       router->force_rejoin_ = false;
       router->joined_ = true;
       ESP_LOGI(TAG, "Ligação Zigbee confirmada pelo coordenador no canal %u", ezb_nwk_get_current_channel());
@@ -458,6 +483,46 @@ void Router::sample() {
   esp_zigbee_lock_release();
 }
 
+void Router::monitor_connection(uint32_t now) {
+  if (state_ != State::RUNNING || !joined_) {
+    last_health_probe_ms_ = now;
+    health_waiting_ = false;
+    health_failures_ = 0;
+    return;
+  }
+  if (health_waiting_) {
+    if (health_reply_) {
+      health_waiting_ = false;
+      health_failures_ = 0;
+    } else if (now - last_health_probe_ms_ >= 30000) {
+      health_waiting_ = false;
+      ++health_failures_;
+      ESP_LOGW(TAG, "Verificação periódica: sem confirmação (%u/2)", health_failures_);
+    }
+  }
+  if (health_failures_ >= 2) {
+    force_rejoin_ = true;
+    joined_ = false;
+    join_watch_ms_ = now;
+    ESP_LOGW(TAG, "Duas verificações falhadas; a recuperar no canal guardado");
+    stop();
+    return;
+  }
+  if (now - last_health_probe_ms_ < 10 * MINUTE) return;
+  if (!esp_zigbee_lock_acquire(pdMS_TO_TICKS(50))) {
+    // Retry a busy local lock in one second; it says nothing about the network.
+    last_health_probe_ms_ = now - 10 * MINUTE + 1000;
+    return;
+  }
+  if (state_ == State::RUNNING && joined_) {
+    last_health_probe_ms_ = now;
+    health_reply_ = false;
+    health_waiting_ = true;
+    verify_coordinator(true);
+  }
+  esp_zigbee_lock_release();
+}
+
 void Router::loop() {
   const auto now = millis();
   if (state_ == State::STOPPING && now - stop_requested_ms_ >= 15000) {
@@ -472,6 +537,7 @@ void Router::loop() {
     return;
   }
 
+  monitor_connection(now);
   if (joined_) {
     join_watch_ms_ = now;
     join_timeouts_ = 0;
